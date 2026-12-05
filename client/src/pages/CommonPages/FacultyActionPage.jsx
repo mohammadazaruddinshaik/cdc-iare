@@ -27,7 +27,7 @@ const FacultyActionPage = () => {
             }
 
             // Redirect if user is NOT Admin AND NOT Faculty AND NOT Guest Faculty
-            if (user.role !== 'admin' && user.role !== 'faculty' && user.role !== 'guest_faculty') {
+            if (user.role !== 'SECTOR_ADMIN' && user.role !== 'faculty' && user.role !== 'guest_faculty') {
                 navigate('/unauthorized', { replace: true });
                 return;
             }
@@ -71,7 +71,7 @@ const FacultyActionPage = () => {
         {
             title: "Mark Attendance Manually",
             icon: <UserCheck className="w-8 h-8 text-green-600" />,
-            description: `Select a batch and session to manually update the ${user.role === 'admin' ? 'system' : 'class'} roster.`,
+            description: `Select a batch and session to manually update the ${user.role === 'SECTOR_ADMIN' ? 'system' : 'class'} roster.`,
             bgColor: "bg-gradient-to-br from-green-100 via-green-50 to-teal-50",
             path: "/mark-attendance" 
         },

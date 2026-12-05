@@ -16,7 +16,6 @@ import { motion, AnimatePresence } from 'framer-motion';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
 import Loader from '../../components/Loader';
-import api from '/src/api/axiosConfig'; 
 
 const API_URL = import.meta.env.VITE_BASE_URL;
 
@@ -60,16 +59,43 @@ const CATEGORY_STYLES = {
     }
 };
 
-const getCategoryStyle = (cat) => CATEGORY_STYLES[cat?.toUpperCase()] || CATEGORY_STYLES.DEFAULT;
+const getCategoryStyle = (cat) => CATEGORY_STYLES[String(cat || '').toUpperCase()] || CATEGORY_STYLES.DEFAULT;
+
+// --- RESPONSE NORMALIZATION ---
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const toText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+
+const toValidDate = (v) => {
+    if (!v) return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? null : d;
+};
+
+// Only http(s) links are rendered as anchors
+const toSafeUrl = (v) => {
+    const t = toText(v);
+    return /^https?:\/\//i.test(t) ? t : '';
+};
+
+// Backend order is preserved; every optional field gets a safe value
+const normalizeAnnouncement = (raw, index) => ({
+    key: toText(raw._id) || `announcement-${index}`,
+    title: toText(raw.title) || 'Untitled',
+    description: typeof raw.description === 'string' ? raw.description : '',
+    category: toText(raw.category),
+    priority: Number(raw.priority) || 0,
+    linkUrl: toSafeUrl(raw.linkUrl),
+    deadline: toValidDate(raw.deadline),
+    createdAt: toValidDate(raw.createdAt),
+    isMandatory: raw.isMandatory === true
+});
 
 // --- DETAIL MODAL COMPONENT ---
 const AnnouncementModal = ({ item, onClose }) => {
     if (!item) return null;
     const style = getCategoryStyle(item.category);
-    const dateObj = new Date(item.createdAt);
-    
-    const primaryLink = item.googleSheetUrl || item.linkUrl;
-    const linkLabel = item.googleSheetUrl ? "Action Required" : "Open Resource";
+    const primaryLink = item.linkUrl;
+    const linkLabel = "Open Resource";
 
     return (
         <motion.div 
@@ -95,10 +121,12 @@ const AnnouncementModal = ({ item, onClose }) => {
                             <X size={20} />
                         </button>
                     </div>
-                    <h2 className="text-2xl md:text-3xl font-black text-white leading-tight pr-4 mb-2">{item.title}</h2>
-                    <p className="text-slate-400 text-sm font-medium flex items-center gap-2">
-                        <Clock size={14}/> Posted on {dateObj.toLocaleDateString(undefined, { dateStyle: 'full' })}
-                    </p>
+                    <h2 className="text-2xl md:text-3xl font-black text-white leading-tight pr-4 mb-2 break-words">{item.title}</h2>
+                    {item.createdAt && (
+                        <p className="text-slate-400 text-sm font-medium flex items-center gap-2">
+                            <Clock size={14}/> Posted on {item.createdAt.toLocaleDateString(undefined, { dateStyle: 'full' })}
+                        </p>
+                    )}
                 </div>
 
                 <div className="p-8 overflow-y-auto custom-scrollbar space-y-8">
@@ -111,14 +139,14 @@ const AnnouncementModal = ({ item, onClose }) => {
                             )}
                             {item.deadline && (
                                 <div className="flex items-center gap-2 text-xs font-bold text-amber-300 bg-amber-500/10 px-4 py-2.5 rounded-full border border-amber-500/20 w-fit">
-                                    <Clock size={14} /> Due: {new Date(item.deadline).toLocaleDateString()}
+                                    <Clock size={14} /> Due: {item.deadline.toLocaleDateString()}
                                 </div>
                             )}
                         </div>
                     )}
 
                     <div className="prose prose-invert prose-lg max-w-none">
-                        <p className="text-slate-300 leading-relaxed whitespace-pre-wrap text-base font-medium">
+                        <p className="text-slate-300 leading-relaxed whitespace-pre-wrap break-words text-base font-medium">
                             {item.description}
                         </p>
                     </div>
@@ -151,7 +179,7 @@ const InboxPage = () => {
     const [animate, setAnimate] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [activeFilter, setActiveFilter] = useState('ALL');
-    const [availableCategories, setAvailableCategories] = useState(['ALL']);
+    const [error, setError] = useState(null);
     
     // Modal State
     const [selectedAnnouncement, setSelectedAnnouncement] = useState(null);
@@ -165,40 +193,57 @@ const InboxPage = () => {
         if (!user) { navigate('/'); return; }
         const fetchData = async () => {
             try {
-                // Modified: Wait for both the API call AND a 2.5 second timer
-                const [_, response] = await Promise.all([
-                    new Promise(resolve => setTimeout(resolve, 1000)), // Minimum 2.5s delay
+                const [, response] = await Promise.all([
+                    new Promise(resolve => setTimeout(resolve, 1000)),
                     fetch(`${API_URL}/api/student/get-announcements`, {
                         method: 'GET',
                         headers: { 'Content-Type': 'application/json' },
                         credentials: "include",
                     })
                 ]);
-                
+
+                let data = null;
+                try { data = await response.json(); } catch { /* non-JSON body */ }
+
                 if (response.status === 401 || response.status === 403) { logout(); return; }
-                
-                const data = await response.json();
-                
-                if (data.success && Array.isArray(data.announcements)) {
-                    setMessages(data.announcements);
-                    const uniqueCats = new Set(data.announcements.map(a => a.category ? a.category.toUpperCase() : 'GENERAL'));
-                    setAvailableCategories(['ALL', ...Array.from(uniqueCats).sort()]);
+
+                if (!response.ok) {
+                    const backendMessage = [data?.error, data?.message].find((m) => typeof m === 'string' && m.trim());
+                    if (backendMessage && /re-?login/i.test(backendMessage)) { logout(); return; }
+                    setError(backendMessage || `Couldn't load announcements (status ${response.status}).`);
+                    return;
                 }
-            } catch (err) { console.error("Inbox fetch error:", err); } 
+
+                if (!isPlainObject(data)) {
+                    console.error('Announcements: unexpected response shape', data);
+                    setError("Received an unexpected response from the server.");
+                    return;
+                }
+
+                // { announcements: [...] } - missing/non-array means nothing to show
+                setMessages((Array.isArray(data.announcements) ? data.announcements : []).filter(isPlainObject).map(normalizeAnnouncement));
+            } catch (err) {
+                console.error("Inbox fetch error:", err);
+                setError("Couldn't load announcements. Check your connection and try again.");
+            } 
             finally { setLoading(false); }
         };
         fetchData();
     }, [user, navigate, logout]);
 
+    const availableCategories = useMemo(() => {
+        const uniqueCats = new Set(messages.map(a => a.category.toUpperCase() || 'GENERAL'));
+        return ['ALL', ...Array.from(uniqueCats).sort()];
+    }, [messages]);
+
+    // Search/category filtering only; the backend's ordering is kept as-is
     const filteredData = useMemo(() => {
+        const term = searchTerm.toLowerCase();
         return messages.filter(item => {
-            const matchesSearch = item.title.toLowerCase().includes(searchTerm.toLowerCase()) || 
-                                  item.description.toLowerCase().includes(searchTerm.toLowerCase());
-            const matchesFilter = activeFilter === 'ALL' || (item.category?.toUpperCase() || 'GENERAL') === activeFilter;
+            const matchesSearch = item.title.toLowerCase().includes(term) || 
+                                  item.description.toLowerCase().includes(term);
+            const matchesFilter = activeFilter === 'ALL' || (item.category.toUpperCase() || 'GENERAL') === activeFilter;
             return matchesSearch && matchesFilter;
-        }).sort((a, b) => {
-            if (b.priority !== a.priority) return b.priority - a.priority;
-            return new Date(b.createdAt) - new Date(a.createdAt);
         });
     }, [messages, searchTerm, activeFilter]);
 
@@ -245,6 +290,12 @@ const InboxPage = () => {
                     </div>
                 </div>
 
+                {error && (
+                    <div className="px-5 py-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-sm font-bold">
+                        {error}
+                    </div>
+                )}
+
                 {/* 2. Filter Tabs */}
                 <div className={`flex flex-wrap gap-2 transition-all duration-700 delay-100 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
                     {availableCategories.map(cat => (
@@ -270,11 +321,11 @@ const InboxPage = () => {
                         {filteredData.length > 0 ? (
                             filteredData.map((item, index) => {
                                 const style = getCategoryStyle(item.category);
-                                const dateObj = new Date(item.createdAt);
+                                const dateObj = item.createdAt;
                                 
                                 return (
                                     <motion.div
-                                        key={item._id}
+                                        key={item.key}
                                         layout
                                         initial={{ opacity: 0, scale: 0.95 }}
                                         animate={{ opacity: 1, scale: 1 }}
@@ -307,20 +358,20 @@ const InboxPage = () => {
                                                     
                                                     <div className="flex flex-col items-center justify-center w-12 h-12 md:w-14 md:h-14 rounded-2xl bg-white/5 border border-white/10 shadow-inner backdrop-blur-md shrink-0">
                                                         <span className="text-[9px] md:text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                                                            {dateObj.toLocaleString('default', { month: 'short' })}
+                                                            {dateObj ? dateObj.toLocaleString('default', { month: 'short' }) : '--'}
                                                         </span>
                                                         <span className="text-lg md:text-xl font-black text-white leading-none mt-0.5">
-                                                            {dateObj.getDate()}
+                                                            {dateObj ? dateObj.getDate() : '--'}
                                                         </span>
                                                     </div>
                                                 </div>
 
                                                 {/* Content */}
                                                 <div className="mb-8 flex-1">
-                                                    <h3 className="text-xl font-bold text-white mb-3 leading-tight group-hover:text-blue-200 transition-colors line-clamp-2">
+                                                    <h3 className="text-xl font-bold text-white mb-3 leading-tight group-hover:text-blue-200 transition-colors line-clamp-2 break-words">
                                                         {item.title}
                                                     </h3>
-                                                    <p className="text-sm text-slate-400 leading-relaxed font-medium line-clamp-3">
+                                                    <p className="text-sm text-slate-400 leading-relaxed font-medium line-clamp-3 break-words">
                                                         {item.description}
                                                     </p>
                                                 </div>

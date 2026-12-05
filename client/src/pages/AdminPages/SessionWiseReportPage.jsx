@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'; // Added useNavigate
 import { FileText, FileSpreadsheet, Download, Calendar, Clock, GraduationCap } from 'lucide-react';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { saveBlob, todayString } from '../../utils/downloadFile';
 
 
 // --- Reusable Helper Components ---
@@ -45,7 +47,6 @@ const SessionReport = () => {
 
     // Constants
     const semesters = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
-    const backendUrl = import.meta.env.VITE_BASE_URL;
 
     useEffect(() => {
         // 3. Security check: Redirect if no user
@@ -56,17 +57,12 @@ const SessionReport = () => {
 
         // Removed sessionStorage.setItem("userRole", "admin");
         
-        setDate(new Date().toISOString().split("T")[0]);
+        setDate(todayString());
         setTimeout(() => setAnimate(true), 100);
     }, [user, navigate]);
 
     const showToast = (message, type = 'info') => {
         setToast({ message, type, visible: true });
-    };
-
-    const formatDateForFilename = (isoDate) => {
-        const [year, month, day] = isoDate.split("-");
-        return `${day}-${month}-${year}`;
     };
 
     const handleDownload = async (format) => {
@@ -86,56 +82,14 @@ const SessionReport = () => {
 
         setIsLoading(true);
 
-        // Construct URL Query Params
-        const params = new URLSearchParams();
-        params.append("semname", semname);
-        params.append("date", date);
-        params.append("session", session);
-
-        const isPdf = format === 'pdf';
-        
-        // Endpoint logic
-        const endpoint = isPdf
-            ? `/api/admin/session-attendance-report-pdf`
-            : `/api/admin/session-attendance-report-excel`; 
-        
-        const fileExtension = isPdf ? 'pdf' : 'xlsx';
-        const url = `${backendUrl}${endpoint}?${params.toString()}`;
-
         try {
-            const response = await fetch(url, {
-                method: "GET", 
-                credentials: "include" // Important for cookies
-            });
-            
-            // 4. Handle Session Expiry
-            if (response.status === 401 || response.status === 403) {
-                logout();
-                return;
-            }
-
-            if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                throw new Error(errorData.message || "Download failed. No records found for this criteria.");
-            }
-            
-            const formattedDate = formatDateForFilename(date);
-            const filename = `CDC-${semname}_${session}_${formattedDate}.${fileExtension}`;
-
-            const blob = await response.blob();
-            const blobUrl = URL.createObjectURL(blob);
-
-            const a = document.createElement("a");
-            a.href = blobUrl;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            URL.revokeObjectURL(blobUrl);
-            
+            // GET /api/admin/session-attendance-report-{excel|pdf}/?semname&date&session&format  (no sector, no batch)
+            const download = format === 'pdf' ? sectorAdminApi.downloadSessionAttendanceReportPdf : sectorAdminApi.downloadSessionAttendanceReportExcel;
+            const { blob, filename } = await download({ semname, date, session });
+            saveBlob(blob, filename);
             showToast(`✅ ${format.toUpperCase()} report downloaded successfully.`, 'success');
         } catch (error) {
-            console.error("Download Error:", error);
+            if (error.status === 401) { logout(); return; }
             showToast(`❌ ${error.message}`, 'error');
         } finally {
             setIsLoading(false);

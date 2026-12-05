@@ -1,14 +1,19 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { 
     Search, Loader2, UserCog, CheckCircle, KeyRound, 
     AlertCircle, Phone, Calendar, GitBranch, Users, Lock,
     BookOpen, Mail
 } from 'lucide-react';
 import Header from '../../components/Header'; 
+import { useAuth } from '../../context/AuthContext';
+import { formatContext } from '../../utils/contextLabel';
 
 // --- CONFIGURATION ---
 const backendUrl = import.meta.env.VITE_BASE_URL;
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const toText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+const backendMessageOf = (body) => [body?.error, body?.message].find((m) => typeof m === 'string' && m.trim());
 
 // --- UI COMPONENTS ---
 
@@ -43,8 +48,29 @@ const DetailCard = ({ icon: Icon, label, value, color = "blue" }) => {
 
 // --- MAIN COMPONENT ---
 
+// Student assignments: every { sector, batch } pair, always shown with its sector
+const AssignmentsCard = ({ assignments }) => (
+    <div className="flex items-center gap-3 sm:gap-4 p-3 sm:p-4 rounded-xl sm:rounded-2xl border border-gray-100 bg-white shadow-sm hover:shadow-md transition-shadow">
+        <div className="hidden sm:flex p-3 rounded-xl border bg-purple-50 text-purple-600 border-purple-100 bg-opacity-50">
+            <Users size={20} />
+        </div>
+        <div className="min-w-0">
+            <p className="text-[10px] sm:text-xs font-bold text-gray-400 uppercase tracking-wider">Sector · Batch</p>
+            {assignments.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5 mt-1">
+                    {assignments.map((label) => (
+                        <span key={label} className="px-2.5 py-0.5 rounded-full bg-purple-50 text-purple-700 border border-purple-100 text-xs sm:text-sm font-bold">{label}</span>
+                    ))}
+                </div>
+            ) : (
+                <p className="text-sm sm:text-base font-bold text-gray-900 mt-0.5">N/A</p>
+            )}
+        </div>
+    </div>
+);
+
 const UpdateStudentPage = () => {
-    const navigate = useNavigate();
+    const { logout } = useAuth();
     const [animate, setAnimate] = useState(false);
     
     // State
@@ -82,34 +108,50 @@ const UpdateStudentPage = () => {
         setStudentData(null);
 
         try {
-            const response = await fetch(`${backendUrl}/api/Faculty/get-student-data/${searchRollNo.trim()}`, { 
+            const rollNo = searchRollNo.trim();
+            // rollno is a path parameter (encoded); no sector/batch/semester is sent
+            const response = await fetch(`${backendUrl}/api/faculty/get-student-data/${encodeURIComponent(rollNo)}`, { 
                 method: "GET", 
                 credentials: "include" 
             });
 
-            if (!response.ok) {
-                if (response.status === 404) throw new Error('Student not found.');
-                if (response.status === 401 || response.status === 403) {
-                    navigate('/'); return;
-                }
-                throw new Error('Failed to fetch student data.');
+            let data = null;
+            try { data = await response.json(); } catch { /* non-JSON body */ }
+
+            if (response.status === 401 || response.status === 403) {
+                logout();
+                return;
             }
 
-            const data = await response.json();
-            
+            if (!response.ok) {
+                const message = backendMessageOf(data);
+                if (message && /re-?login/i.test(message)) { logout(); return; }
+                if (response.status === 404) throw new Error(message || 'Student not found.');
+                throw new Error(message || 'Failed to fetch student data.');
+            }
+
+            if (!isPlainObject(data)) throw new Error('Received an unexpected response from the server.');
+
+            // The response includes a password hash. Only the fields the UI needs are copied; the rest is dropped here.
+            const assignments = (Array.isArray(data.batches) ? data.batches : [])
+                .filter(isPlainObject)
+                .map((b) => formatContext({ sector: b.sector, batch: b.batch }))
+                .filter(Boolean);
+            const flatBatch = toText(data.batch);
+
             setStudentData({
-                name: data.name,
-                rollno: data.rollno,
-                branch: data.branch,
-                batch: data.batch,
-                sem: data.sem,
-                email: data.email,
-                qrLink: data.qrLink,
-                profilePhoto: `https://iare-data.s3.ap-south-1.amazonaws.com/uploads/STUDENTS/${data.rollno}/${data.rollno}.jpg`
+                name: toText(data.name),
+                rollno: toText(data.rollno) || rollNo,
+                branch: toText(data.branch),
+                assignments: assignments.length > 0 ? [...new Set(assignments)] : (flatBatch ? [flatBatch] : []),
+                sem: toText(data.sem),
+                email: toText(data.email),
+                qrLink: toText(data.qrLink),
+                profilePhoto: `https://iare-data.s3.ap-south-1.amazonaws.com/uploads/STUDENTS/${encodeURIComponent(toText(data.rollno) || rollNo)}/${encodeURIComponent(toText(data.rollno) || rollNo)}.jpg`
             });
 
         } catch (error) {
-            setMessage({ type: 'error', text: error.message });
+            setMessage({ type: 'error', text: error.message || 'Failed to fetch student data.' });
         } finally {
             setLoading(false);
         }
@@ -132,13 +174,16 @@ const UpdateStudentPage = () => {
                 credentials: "include"
             });
 
-            const result = await response.json();
+            let result = null;
+            try { result = await response.json(); } catch { /* non-JSON body */ }
+
+            if (response.status === 401 || response.status === 403) {
+                logout();
+                return;
+            }
 
             if (!response.ok) {
-                if (response.status === 401 || response.status === 403) {
-                    navigate('/'); return;
-                }
-                throw new Error(result.message || 'Failed to reset password.');
+                throw new Error(backendMessageOf(result) || 'Failed to reset password.');
             }
 
             // --- UI UPDATE: CLEAR STATE ON SUCCESS ---
@@ -147,7 +192,7 @@ const UpdateStudentPage = () => {
             setSearchRollNo('');  // Clear input
 
         } catch (error) {
-            setMessage({ type: 'error', text: error.message });
+            setMessage({ type: 'error', text: error.message || 'Failed to reset password.' });
         } finally {
             setUpdateLoading(false);
         }
@@ -243,18 +288,18 @@ const UpdateStudentPage = () => {
                                             <div className="w-24 h-24 sm:w-32 sm:h-32 mx-auto rounded-full p-1 bg-white shadow-xl">
                                                 <img
                                                     src={studentData.profilePhoto}
-                                                    alt={studentData.name}
+                                                    alt={studentData.name || studentData.rollno}
                                                     className="w-full h-full rounded-full object-cover bg-gray-200"
                                                     onError={(e) => {
                                                         e.target.onerror = null;
-                                                        e.target.src = `https://ui-avatars.com/api/?name=${studentData.name.replace(/ /g, '+')}&background=random&color=fff&size=128`;
+                                                        e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(studentData.name || studentData.rollno || 'Student')}&background=random&color=fff&size=128`;
                                                     }}
                                                 />
                                             </div>
                                             <div className="absolute bottom-1 right-1/2 translate-x-10 sm:translate-x-12 bg-green-500 w-4 h-4 sm:w-5 sm:h-5 rounded-full border-2 sm:border-4 border-white"></div>
                                         </div>
 
-                                        <h2 className="text-lg sm:text-xl font-extrabold text-gray-900 break-words leading-tight">{studentData.name}</h2>
+                                        <h2 className="text-lg sm:text-xl font-extrabold text-gray-900 break-words leading-tight">{studentData.name || studentData.rollno}</h2>
                                         <p className="text-xs sm:text-sm font-bold text-gray-500 mt-1 uppercase tracking-widest">{studentData.rollno}</p>
                                         
                                         <div className="mt-4 sm:mt-6 flex justify-center gap-2">
@@ -268,8 +313,8 @@ const UpdateStudentPage = () => {
                                 <div className="lg:col-span-2 space-y-4 sm:space-y-6">
                                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
                                         <DetailCard icon={GitBranch} label="Branch" value={studentData.branch} color="blue" />
-                                        <DetailCard icon={Users} label="Batch" value={studentData.batch} color="purple" />
-                                        <DetailCard icon={BookOpen} label="Semester" value={`Sem ${studentData.sem}`} color="emerald" />
+                                        <AssignmentsCard assignments={studentData.assignments} />
+                                        <DetailCard icon={BookOpen} label="Semester" value={studentData.sem ? `Sem ${studentData.sem}` : ''} color="emerald" />
                                         <DetailCard icon={Mail} label="Email" value={studentData.email} color="pink" />
                                     </div>
 

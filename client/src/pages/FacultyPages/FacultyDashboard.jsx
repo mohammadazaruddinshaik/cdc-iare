@@ -7,6 +7,8 @@ import {
 import Header from '../../components/Header';
 import Loader from '../../components/Loader'; // Import the custom Loader
 import { useAuth } from '../../context/AuthContext'; 
+import { useFacultySectors } from '../../hooks/useFacultySectors';
+import { formatContext, formatSectorLabel, sectorKey } from '../../utils/contextLabel';
 
 // --- ASSET IMPORTS ---
 // Fixed paths and filenames
@@ -139,6 +141,60 @@ const TopCoderCard = ({ coder, index, animate }) => (
     </div>
 );
 
+// --- RESPONSE NORMALIZATION ---
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const asArray = (v) => (Array.isArray(v) ? v : []);
+const toText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+
+// Afternoon (AN) periods may come as "02:00" meaning 14:00
+const toMinutes = (value, session) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(toText(value));
+    if (!m) return null;
+    const minutes = Number(m[1]) * 60 + Number(m[2]);
+    return toText(session).toUpperCase() === 'AN' && minutes < 12 * 60 ? minutes + 12 * 60 : minutes;
+};
+
+// todayClasses[] and nextSession share one shape: { startTime, endTime, session, subject, roomNo, sem, sector, batch }
+const normalizeClass = (c) => ({
+    startTime: toText(c.startTime),
+    endTime: toText(c.endTime),
+    startMin: toMinutes(c.startTime, c.session),
+    session: toText(c.session),
+    subject: toText(c.subject) || 'Class',
+    roomNo: toText(c.roomNo) || 'N/A',
+    sem: toText(c.sem),
+    sector: toText(c.sector),
+    batch: toText(c.batch),
+    status: toText(c.status)
+});
+
+const formatRange = (c) => `${c.startTime || '--:--'}${c.endTime ? ` - ${c.endTime}` : ''}`;
+
+const statusStyle = (status) => {
+    const s = status.toLowerCase();
+    if (s === 'ongoing') return 'bg-green-500/15 text-green-300 border-green-500/30';
+    if (s === 'upcoming') return 'bg-blue-500/15 text-blue-300 border-blue-500/30';
+    return 'bg-slate-500/15 text-slate-300 border-slate-500/30';
+};
+
+// Sector chip + "SEM · BATCH" chip: the sector is always shown next to the batch
+const ContextChips = ({ c }) => (
+    <div className="flex flex-wrap gap-2" title={formatContext(c)}>
+        {c.sector && (
+            <span className="text-xs bg-indigo-500/20 text-indigo-200 px-2 py-0.5 rounded-full border border-indigo-400/30 font-black tracking-widest uppercase">
+                {sectorLabelOf(c.sector)}
+            </span>
+        )}
+        {(c.batch || c.sem) && (
+            <span className="text-xs bg-purple-500/20 text-purple-300 px-2 py-0.5 rounded-full border border-purple-500/30 font-bold">
+                {[c.sem, c.batch].filter(Boolean).join(' · ')}
+            </span>
+        )}
+    </div>
+);
+
+const sectorLabelOf = (sector) => formatSectorLabel(sector);
+
 // --- FACULTY DASHBOARD COMPONENT ---
 const FacultyDashboard = () => {
     const { user, logout } = useAuth();
@@ -147,6 +203,8 @@ const FacultyDashboard = () => {
     const [dashboardData, setDashboardData] = useState(null);
     const [loading, setLoading] = useState(true);
     const [animate, setAnimate] = useState(false);
+    const [error, setError] = useState(null);
+    const [reloadKey, setReloadKey] = useState(0);
 
     useEffect(() => {
         if (!user) {
@@ -156,20 +214,40 @@ const FacultyDashboard = () => {
 
         const fetchDashboardData = async () => {
             try {
+                setError(null);
                 const response = await fetch(`${backendUrl}/api/faculty/get-dashboard-data`, {
                     method: "GET",
                     credentials: "include"
                 });
+
+                let body = null;
+                try { body = await response.json(); } catch { /* non-JSON body */ }
 
                 if (response.status === 401 || response.status === 403) {
                     logout();
                     return;
                 }
 
-                if (!response.ok) throw new Error("Failed to fetch dashboard data");
+                if (!response.ok) {
+                    const message = [body?.error, body?.message].find((m) => typeof m === 'string' && m.trim());
+                    if (message && /re-?login/i.test(message)) { logout(); return; }
+                    setError(message || `Couldn't load your dashboard (status ${response.status}).`);
+                    setLoading(false);
+                    return;
+                }
 
-                const data = await response.json();
-                setDashboardData(data);
+                if (!isPlainObject(body)) {
+                    console.error('Faculty dashboard: unexpected response shape');
+                    setError("Received an unexpected response from the server.");
+                    setLoading(false);
+                    return;
+                }
+
+                setDashboardData({
+                    classes: asArray(body.todayClasses).filter(isPlainObject).map(normalizeClass),
+                    next: isPlainObject(body.nextSession) ? normalizeClass(body.nextSession) : null,
+                    topCoders: asArray(body.topCoders).filter(isPlainObject)
+                });
 
                 setTimeout(() => {
                     setLoading(false);
@@ -178,41 +256,50 @@ const FacultyDashboard = () => {
 
             } catch (err) {
                 console.error("Dashboard fetch error:", err);
+                setError("Couldn't load your dashboard. Check your connection and try again.");
                 setLoading(false); 
             }
         };
 
+        setLoading(true);
         fetchDashboardData();
-    }, [user, navigate, logout]);
+    }, [user, navigate, logout, reloadKey]);
+
+    // Sectors come from faculty.batches plus whatever sectors today's data mentions
+    const sectorAssignments = useMemo(
+        () => [...(dashboardData?.classes ?? []), ...(dashboardData?.next ? [dashboardData.next] : [])],
+        [dashboardData]
+    );
+    const { activeSector, activeKey, navVisible } = useFacultySectors(sectorAssignments);
 
     const getTopCoders = useMemo(() => {
-        if (!dashboardData?.topCoders) return [];
-        return dashboardData.topCoders.map((student, index) => ({
+        return (dashboardData?.topCoders ?? []).map((student, index) => ({
             rank: index + 1,
-            name: student.rollno, 
-            totalScore: student.totalScore,
+            name: toText(student.rollno) || '-', 
+            totalScore: Number(student.totalScore) || 0,
             scores: {
-                gfg: student.scores?.gfg || 0,
-                leetcode: student.scores?.leetcode || 0,
-                codechef: student.scores?.codechef || 0,
-                github: student.scores?.github || 0
+                gfg: Number(student.scores?.gfg) || 0,
+                leetcode: Number(student.scores?.leetcode) || 0,
+                codechef: Number(student.scores?.codechef) || 0,
+                github: Number(student.scores?.github) || 0
             }
         }));
     }, [dashboardData]);
 
+    // Only the selected sector's classes; sectors are never mixed
     const todaysSchedule = useMemo(() => {
-        if (!dashboardData?.todayClasses) return [];
-        const classes = dashboardData.todayClasses.map(cls => ({
-            time: `${cls.startTime} - ${cls.endTime}`,
-            subject: cls.subject,
-            room: cls.roomNo,
-            batch: cls.batch,
-            sem: cls.sem,
-            session: cls.session,
-            icon: getCourseIcon(cls.subject)
-        }));
-        return classes.sort((a, b) => a.time.localeCompare(b.time));
-    }, [dashboardData]);
+        const classes = (dashboardData?.classes ?? [])
+            .filter((cls) => !activeKey || sectorKey(cls.sector) === activeKey)
+            .map((cls) => ({ ...cls, icon: getCourseIcon(cls.subject) }));
+        return classes.sort((a, b) => (a.startMin ?? Infinity) - (b.startMin ?? Infinity));
+    }, [dashboardData, activeKey]);
+
+    // nextSession is a single session; it is shown only when it belongs to the selected sector
+    const nextSession = useMemo(() => {
+        const next = dashboardData?.next;
+        if (!next) return null;
+        return !activeKey || sectorKey(next.sector) === activeKey ? next : null;
+    }, [dashboardData, activeKey]);
 
     if (!user) return null;
 
@@ -221,8 +308,22 @@ const FacultyDashboard = () => {
         return <Loader />;
     }
 
+    if (error && !dashboardData) {
+        return (
+            <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] p-4">
+                <div className="bg-white p-8 rounded-2xl shadow-xl text-center max-w-md">
+                    <h2 className="text-xl font-bold text-gray-900 mb-2">Something went wrong</h2>
+                    <p className="text-gray-600 mb-6">{error}</p>
+                    <button onClick={() => setReloadKey((k) => k + 1)} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium">
+                        Try Again
+                    </button>
+                </div>
+            </div>
+        );
+    }
+
     return (
-        <div className="min-h-screen text-gray-800 font-sans bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] overflow-x-hidden">
+        <div className={`min-h-screen text-gray-800 font-sans bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] overflow-x-hidden ${navVisible ? 'pb-24' : ''}`}>
             
             {/* Header Section */}
             <div className="bg-gradient-to-br from-[#071225] via-[#0A1B3A] to-[#071225] w-full rounded-b-[3rem] relative overflow-hidden pb-8">
@@ -237,25 +338,51 @@ const FacultyDashboard = () => {
                         
                         {/* Today's Schedule */}
                         <div className={`transform transition-all duration-1000 delay-300 ${animate ? 'translate-y-0 opacity-100' : 'translate-y-10 opacity-0'}`}>
-                            <h2 className="text-xl font-bold text-white mb-4 flex items-center"><Calendar className="w-5 h-5 mr-3" />Today's Schedule</h2>
+                            <h2 className="text-xl font-bold text-white mb-4 flex flex-wrap items-center gap-3"><span className="flex items-center"><Calendar className="w-5 h-5 mr-3" />Today's Schedule</span>
+                                {activeSector && (
+                                    <span className="px-3 py-1 rounded-full bg-gradient-to-r from-indigo-500/25 to-violet-500/20 border border-indigo-300/30 text-white text-xs font-black tracking-[0.2em]">{activeSector.label}</span>
+                                )}
+                            </h2>
+
+                            {/* Next session (status comes from the backend) */}
+                            <div className="mb-6">
+                                {nextSession ? (
+                                    <div className="bg-white/5 backdrop-blur-xl rounded-xl p-5 shadow-2xl border border-indigo-400/30 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-2 mb-2">
+                                                <span className="text-[10px] font-black uppercase tracking-widest text-slate-300">Next Session</span>
+                                                {nextSession.status && (
+                                                    <span className={`text-[10px] font-bold uppercase tracking-widest px-2.5 py-0.5 rounded-full border ${statusStyle(nextSession.status)}`}>{nextSession.status}</span>
+                                                )}
+                                            </div>
+                                            <p className="font-bold text-lg text-white break-words">{nextSession.subject}</p>
+                                            <div className="mt-2"><ContextChips c={nextSession} /></div>
+                                        </div>
+                                        <div className="flex items-center gap-3 flex-shrink-0">
+                                            <div className="flex items-center gap-2 bg-black/20 px-3 py-1.5 rounded-md">
+                                                <Clock className="w-4 h-4 text-blue-400" />
+                                                <span className="text-sm font-mono text-gray-200">{formatRange(nextSession)}</span>
+                                            </div>
+                                            <span className="text-xs font-bold text-gray-300 bg-black/20 px-3 py-1.5 rounded-md">Room {nextSession.roomNo}</span>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div className="text-sm text-gray-400 bg-white/5 backdrop-blur-xl rounded-xl px-5 py-4 border border-white/10 border-dashed">
+                                        {activeSector ? `No upcoming session in ${activeSector.label}.` : 'No upcoming session.'}
+                                    </div>
+                                )}
+                            </div>
                             
                             {todaysSchedule.length > 0 ? (
                                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                                     {todaysSchedule.map((classInfo, idx) => (
-                                        <div key={idx} className="bg-white/5 backdrop-blur-xl rounded-xl p-5 shadow-2xl border border-white/10 cursor-pointer transform transition-all duration-300 hover:shadow-lg hover:bg-black/30 hover:-translate-y-1">
+                                        <div key={`${classInfo.sector}-${classInfo.batch}-${classInfo.startTime}-${idx}`} className="bg-white/5 backdrop-blur-xl rounded-xl p-5 shadow-2xl border border-white/10 cursor-pointer transform transition-all duration-300 hover:shadow-lg hover:bg-black/30 hover:-translate-y-1">
                                             <div className="flex items-start justify-between mb-3">
                                                 <div>
                                                     <p className="font-bold text-base mb-1 text-white truncate max-w-[180px]" title={classInfo.subject}>
                                                         {classInfo.subject}
                                                     </p>
-                                                    <div className="flex gap-2">
-                                                        <span className="text-xs bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded-full border border-blue-500/30 font-mono">
-                                                            {classInfo.batch}
-                                                        </span>
-                                                        <span className="text-xs bg-purple-500/20 text-purple-300 px-2 py-0.5 rounded-full border border-purple-500/30 font-bold">
-                                                            SEM {classInfo.sem}
-                                                        </span>
-                                                    </div>
+                                                    <ContextChips c={classInfo} />
                                                 </div>
                                                 <div className="w-10 h-10 bg-white/10 rounded-lg flex items-center justify-center shadow-lg flex-shrink-0 border border-white/5">
                                                     {classInfo.icon}
@@ -264,7 +391,7 @@ const FacultyDashboard = () => {
                                             <div className="text-sm text-gray-300 space-y-2 mt-4 pt-3 border-t border-white/10 flex justify-between items-center">
                                                 <div className="flex items-center gap-2 bg-black/20 px-2 py-1 rounded-md">
                                                     <Clock className="w-3.5 h-3.5 text-blue-400" />
-                                                    <span className="text-xs font-mono">{classInfo.time}</span>
+                                                    <span className="text-xs font-mono">{formatRange(classInfo)}</span>
                                                 </div>
                                                 <div className="flex items-center gap-2">
                                                     <div className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></div>
@@ -277,7 +404,7 @@ const FacultyDashboard = () => {
                             ) : (
                                 <div className="flex flex-col items-center justify-center text-center text-gray-400 bg-white/5 backdrop-blur-xl rounded-2xl p-10 shadow-lg border border-white/10 border-dashed">
                                     <Clock className="w-10 h-10 mb-2 opacity-50" />
-                                    <p>No classes scheduled for today.</p>
+                                    <p>{activeSector ? `No classes scheduled for ${activeSector.label} today.` : 'No classes scheduled for today.'}</p>
                                 </div>
                             )}
                         </div>
@@ -313,7 +440,8 @@ const FacultyDashboard = () => {
                 </div>
             </div>
 
-            {/* Main Content: Leaderboard */}
+            {/* Main Content: Leaderboard (only when the backend returns topCoders) */}
+            {getTopCoders.length > 0 && (
             <main className="px-4 sm:px-6 lg:px-8 py-8 relative z-10">
                 <div className={`transform transition-all duration-1000 delay-700 ${animate ? 'translate-y-0 opacity-100' : 'translate-y-10 opacity-0'}`}>
                     <div className="bg-white/80 backdrop-blur-sm rounded-2xl sm:rounded-3xl p-6 sm:p-8 shadow-2xl border border-white/50 h-full relative overflow-hidden group">
@@ -346,6 +474,7 @@ const FacultyDashboard = () => {
                     </div>
                 </div>
             </main>
+            )}
         </div>
     );
 };

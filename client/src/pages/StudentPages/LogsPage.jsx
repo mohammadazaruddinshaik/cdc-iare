@@ -13,6 +13,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext';
 import Loader from '../../components/Loader';
+import { contextKey, sectorKey } from '../../utils/contextLabel';
+import { useStudentSectors } from '../../hooks/useStudentSectors';
 
 const API_URL = import.meta.env.VITE_BASE_URL;
 
@@ -267,7 +269,7 @@ const StatsModal = ({ courses, overall, onClose }) => {
                                     <span className="text-[11px] font-bold text-emerald-300/80">Attended</span>
                                 </div>
                                 <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/20">
-                                    <span className="block text-2xl font-black text-rose-400">{overall.total - overall.present}</span>
+                                    <span className="block text-2xl font-black text-rose-400">{Math.max(overall.total - overall.present, 0)}</span>
                                     <span className="text-[11px] font-bold text-rose-300/80">Missed</span>
                                 </div>
                             </div>
@@ -328,13 +330,24 @@ const StatsModal = ({ courses, overall, onClose }) => {
 // ----------------------------------
 // --- MAIN PAGE COMPONENT ---
 // ----------------------------------
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+const toCount = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+const toRate = (present, total) => (total > 0 ? Math.min(100, Math.round((present / total) * 100)) : 0);
+
+
 const LogsPage = () => {
     const { user, logout } = useAuth();
     const navigate = useNavigate();
 
-    const [logs, setLogs] = useState([]);
-    const [apiCourseAttendance, setApiCourseAttendance] = useState({});
-    const [apiOverall, setApiOverall] = useState({ totalDays: 0, presentDays: 0 });
+    // [{ sector, batch, attendance }] exactly as returned by GET /api/student/get-log-data
+    const [contexts, setContexts] = useState([]);
+    const [sem, setSem] = useState('');
+    const [selectedContextKey, setSelectedContextKey] = useState(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [animate, setAnimate] = useState(false);
     const [isLoading, setIsLoading] = useState(true);
@@ -358,32 +371,37 @@ const LogsPage = () => {
                     })
                 ]);
 
+                if (cancelled) return;
+
+                // Error bodies are { error } or { message }
+                let body = null;
+                try { body = await response.json(); } catch { /* non-JSON body */ }
+
                 if (response.status === 401 || response.status === 403) {
                     logout();
                     return;
                 }
 
-                if (!response.ok) throw new Error(`Request failed with status ${response.status}`);
+                if (!response.ok) {
+                    const backendMessage = [body?.error, body?.message].find((m) => typeof m === 'string' && m.trim());
+                    if (backendMessage && /re-?login/i.test(backendMessage)) {
+                        logout();
+                        return;
+                    }
+                    setError(backendMessage || `Couldn't load your attendance (status ${response.status}).`);
+                    return;
+                }
 
-                const raw = await response.json();
+                if (!isPlainObject(body)) {
+                    console.error('Logs: unexpected response shape', body);
+                    setError("Received an unexpected response from the server.");
+                    return;
+                }
 
-                // The endpoint returns dailyLogs / courseAttendance / overallAttendance
-                // at the top level. Kept tolerant in case the shape changes.
-                const payload = raw?.attendance ?? raw?.data?.attendance ?? raw?.data ?? raw ?? {};
-
-                if (cancelled) return;
-
-                const daily = (payload.dailyLogs || []).map((log, index) => ({
-                    id: log._id || `${log.date}-${log.course}-${index}`,
-                    date: parseLocalDate(log.date),
-                    courseName: String(log.course || '').toUpperCase(),
-                    status: titleCase(log.status)
-                }));
-                daily.sort((a, b) => b.date - a.date);
-
-                setLogs(daily);
-                setApiCourseAttendance(payload.courseAttendance || {});
-                setApiOverall(payload.overallAttendance || { totalDays: 0, presentDays: 0 });
+                setSem(typeof body.sem === 'string' ? body.sem : '');
+                // logs[] = { sector, batch, attendance: { dailyLogs } }; attendance[] is the older documented name
+                const list = Array.isArray(body.logs) ? body.logs : (Array.isArray(body.attendance) ? body.attendance : []);
+                setContexts(list.filter(isPlainObject));
             } catch (err) {
                 console.error("Error fetching logs:", err);
                 if (!cancelled) setError("Couldn't load your attendance. Check your connection and try again.");
@@ -399,49 +417,70 @@ const LogsPage = () => {
         return () => { cancelled = true; };
     }, [user, navigate, logout]);
 
-    // Stats are derived from dailyLogs, which is the authoritative record.
-    // courseAttendance / overallAttendance are used only as a fallback.
+    const { activeSector, activeKey } = useStudentSectors(contexts);
+
+    // Only the selected sector's logs are used. Never mixes data across sectors.
+    const sectorContexts = useMemo(
+        () => contexts.filter((ctx) => sectorKey(ctx.sector) === activeKey),
+        [contexts, activeKey]
+    );
+    const activeContext = useMemo(
+        () => sectorContexts.find((ctx) => contextKey(ctx) === selectedContextKey) || sectorContexts[0] || null,
+        [sectorContexts, selectedContextKey]
+    );
+
+    // The context's attendance can be null, so everything below reads through this.
+    const activeAttendance = isPlainObject(activeContext?.attendance) ? activeContext.attendance : null;
+
+    const logs = useMemo(() => {
+        const rawLogs = Array.isArray(activeAttendance?.dailyLogs) ? activeAttendance.dailyLogs : [];
+        return rawLogs
+            .filter(isPlainObject)
+            .map((log, index) => ({
+                id: `${log._id ?? ''}-${log.date}-${log.course}-${index}`,
+                date: parseLocalDate(log.date),
+                courseName: String(log.course || '').toUpperCase(),
+                status: titleCase(log.status)
+            }))
+            .filter((log) => !Number.isNaN(log.date.getTime()))
+            .sort((a, b) => b.date - a.date);
+    }, [activeAttendance]);
+
+    // Backend aggregates (courseAttendance / overallAttendance) win when present. A response that only carries
+    // dailyLogs has no aggregate to prefer, so the stats are tallied from those logs instead.
     const courseStats = useMemo(() => {
-        if (logs.length > 0) {
-            const tally = {};
-            logs.forEach(log => {
-                if (!tally[log.courseName]) tally[log.courseName] = { present: 0, total: 0 };
-                tally[log.courseName].total += 1;
-                if (log.status === 'Present') tally[log.courseName].present += 1;
-            });
-            return Object.entries(tally)
-                .map(([name, { present, total }]) => ({
-                    name,
-                    present,
-                    total,
-                    percentage: total > 0 ? Math.round((present / total) * 100) : 0
-                }))
+        const courseAttendance = activeAttendance?.courseAttendance;
+        if (isPlainObject(courseAttendance)) {
+            return Object.entries(courseAttendance)
+                .map(([name, val]) => {
+                    const total = toCount(val?.totalDays);
+                    const present = Math.min(toCount(val?.presentDays), total);
+                    return { name, present, total, percentage: toRate(present, total) };
+                })
                 .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
         }
-
-        return Object.entries(apiCourseAttendance)
-            .map(([name, val]) => {
-                const total = val?.totalDays || 0;
-                const present = val?.presentDays || 0;
-                return { name, present, total, percentage: total > 0 ? Math.round((present / total) * 100) : 0 };
-            })
-            .filter(item => item.total > 0)
-            .sort((a, b) => b.total - a.total);
-    }, [logs, apiCourseAttendance]);
+        const tally = {};
+        logs.forEach((log) => {
+            if (!tally[log.courseName]) tally[log.courseName] = { present: 0, total: 0 };
+            tally[log.courseName].total += 1;
+            if (log.status === 'Present') tally[log.courseName].present += 1;
+        });
+        return Object.entries(tally)
+            .map(([name, { present, total }]) => ({ name, present, total, percentage: toRate(present, total) }))
+            .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+    }, [activeAttendance, logs]);
 
     const overallStats = useMemo(() => {
-        if (logs.length > 0) {
-            const present = logs.filter(l => l.status === 'Present').length;
-            return {
-                total: logs.length,
-                present,
-                percentage: Math.round((present / logs.length) * 100)
-            };
+        const overall = activeAttendance?.overallAttendance;
+        if (isPlainObject(overall)) {
+            const total = toCount(overall.totalDays);
+            const present = Math.min(toCount(overall.presentDays), total);
+            return { total, present, percentage: toRate(present, total) };
         }
-        const total = apiOverall.totalDays || 0;
-        const present = apiOverall.presentDays || 0;
-        return { total, present, percentage: total > 0 ? Math.round((present / total) * 100) : 0 };
-    }, [logs, apiOverall]);
+        const total = logs.length;
+        const present = logs.filter((l) => l.status === 'Present').length;
+        return { total, present, percentage: toRate(present, total) };
+    }, [activeAttendance, logs]);
 
     const groupedLogs = useMemo(() => {
         const term = searchTerm.trim().toLowerCase();
@@ -510,6 +549,40 @@ const LogsPage = () => {
                         </button>
                     </div>
                 </div>
+
+                {activeSector && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mb-8">
+                        <span className="px-4 py-1.5 rounded-full bg-gradient-to-r from-blue-500/25 to-indigo-500/20 border border-blue-400/30 text-white text-sm font-black tracking-[0.2em] shadow-lg shadow-blue-500/10">
+                            {activeSector.label}
+                        </span>
+                        <div className="flex items-center gap-2 text-sm font-semibold text-slate-300">
+                            {String(activeContext?.batch ?? activeSector.batch ?? '').trim() && (
+                                <span>Batch <span className="text-white font-bold">{String(activeContext?.batch ?? activeSector.batch).trim()}</span></span>
+                            )}
+                            {String(activeContext?.batch ?? activeSector.batch ?? '').trim() && sem && <span className="text-slate-600">•</span>}
+                            {sem && <span>Sem <span className="text-white font-bold">{sem}</span></span>}
+                        </div>
+                        {sectorContexts.length > 1 && (
+                            <div className="flex flex-wrap gap-2">
+                                {sectorContexts.map((ctx, i) => (
+                                    <button
+                                        key={`${contextKey(ctx)}-${i}`}
+                                        type="button"
+                                        onClick={() => setSelectedContextKey(contextKey(ctx))}
+                                        aria-pressed={ctx === activeContext}
+                                        className={`px-3 py-1 rounded-full text-xs font-bold tracking-wide border transition-colors ${
+                                            ctx === activeContext
+                                                ? 'bg-blue-600/20 border-blue-500/30 text-blue-300'
+                                                : 'bg-white/5 border-white/10 text-slate-400 hover:text-white hover:bg-white/10'
+                                        }`}
+                                    >
+                                        Batch {String(ctx.batch ?? '').trim() || '-'}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
 
                 {error && (
                     <div className="mb-8 px-5 py-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-300 text-sm font-bold">

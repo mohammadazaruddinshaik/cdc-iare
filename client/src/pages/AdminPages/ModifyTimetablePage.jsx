@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { getVisibleDays, sessionCountLabel } from '../../utils/timetableDisplay';
 
 // --- API CONFIGURATION ---
 const API_URL = import.meta.env.VITE_BASE_URL;
@@ -131,10 +133,13 @@ const PreviewModal = ({ isOpen, onClose, onConfirm, schedule, config, facultyMap
                     <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-full transition-colors"><X size={24} className="text-gray-400 hover:text-gray-700" /></button>
                 </div>
                 <div className="flex-1 overflow-y-auto p-8 space-y-8 bg-[#F8FAFC]">
-                    {schedule.map((day) => day.periods.length > 0 && (
+                    {getVisibleDays(schedule).map((day) => (
                         <div key={day.day} className="flex gap-6">
                             <div className="w-16 flex flex-col items-center pt-2"><span className="text-sm font-black text-slate-400 uppercase tracking-widest">{day.day.substring(0,3)}</span><div className="h-full w-0.5 bg-slate-200 mt-3 rounded-full"></div></div>
                             <div className="flex-1 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pb-8">
+                                {day.periods.length === 0 && (
+                                    <div className="col-span-full py-4 text-xs text-gray-400 italic">No sessions scheduled</div>
+                                )}
                                 {day.periods.map((p, idx) => {
                                     const mapping = facultyMapping[p.data?.subject] || { primary: '', secondary: '' };
                                     const fac1 = dynamicOptions.faculty.find(f => f.id === mapping.primary);
@@ -176,10 +181,10 @@ const TimetableSuccessModal = ({ isOpen, onClose, data }) => {
                 </div>
                 <div className="flex-1 overflow-y-auto bg-slate-100 p-8 custom-scrollbar">
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {weekSchedule.map((dayData, idx) => (
+                        {getVisibleDays(weekSchedule).map((dayData, idx) => (
                             <div key={idx} className="border border-gray-200 rounded-xl overflow-hidden bg-white shadow-sm">
                                 <div className="bg-slate-900 text-white py-2 px-4 text-center font-bold uppercase tracking-wider text-sm flex justify-between items-center">
-                                    <span>{dayData.day}</span><span className="text-[10px] bg-white/20 px-2 py-0.5 rounded text-white/80">{dayData.periods.length} Sessions</span>
+                                    <span>{dayData.day}</span><span className="text-[10px] bg-white/20 px-2 py-0.5 rounded text-white/80 uppercase">{sessionCountLabel(dayData.periods.length)}</span>
                                 </div>
                                 <div className="p-3 space-y-3">
                                     {dayData.periods.map((p, pIdx) => (
@@ -190,6 +195,9 @@ const TimetableSuccessModal = ({ isOpen, onClose, data }) => {
                                             {p.faculty && p.faculty.map((fac, fIdx) => (<div key={fIdx} className="flex items-center gap-1 text-[10px] text-gray-500"><User size={8} /> <span className="truncate">{fac.name}</span></div>))}
                                         </div>
                                     ))}
+                                    {dayData.periods.length === 0 && (
+                                        <div className="text-center py-6 text-xs text-gray-400 italic">No sessions scheduled</div>
+                                    )}
                                 </div>
                             </div>
                         ))}
@@ -242,6 +250,15 @@ const ModifyTimetablePage = () => {
     const [showPreview, setShowPreview] = useState(false);
     const [backendResponse, setBackendResponse] = useState(null);
 
+    // GET /api/admin/get-all-timetables -> data[] = { semester, batches[] }
+    const refreshTimetables = async () => {
+        const ttData = await sectorAdminApi.getAllTimetables();
+        if (ttData.success && Array.isArray(ttData.data)) {
+            setSemGroups(ttData.data);
+            setSemestersList(ttData.data.map(g => g.semester).sort());
+        }
+    };
+
     // --- 1. INITIAL LOAD (Fetch Faculty & Timetables) ---
     useEffect(() => {
         if (!user) { navigate('/'); return; }
@@ -249,21 +266,14 @@ const ModifyTimetablePage = () => {
         const loadInitialData = async () => {
             setIsLoading(true);
             try {
-                // A. Fetch Faculty List
-                const facRes = await fetch(`${API_URL}/api/admin/view-faculty`, { credentials: "include" });
-                const facData = await facRes.json();
-                if (Array.isArray(facData)) setFacultyList(facData.map(f => ({ id: f.facultyid, name: f.name })));
+                // A. Fetch Faculty List: GET /api/admin/view-faculty -> { faculty: [...] }
+                const facData = await sectorAdminApi.getFaculty();
+                if (Array.isArray(facData.faculty)) setFacultyList(facData.faculty.map(f => ({ id: f.facultyid, name: f.name })));
 
                 // B. Fetch All Timetables
-                const ttRes = await fetch(`${API_URL}/api/admin/get-all-timetables`, { credentials: "include" });
-                if (ttRes.status === 401) { logout(); return; }
-                const ttData = await ttRes.json();
-                
-                if (ttData.success && Array.isArray(ttData.data)) {
-                    setSemGroups(ttData.data);
-                    setSemestersList(ttData.data.map(g => g.semester).sort());
-                }
+                await refreshTimetables();
             } catch (error) {
+                if (error.status === 401) { logout(); return; }
                 console.error("Load Error:", error);
                 setStatusModal({ isOpen: true, title: "Connection Error", message: "Failed to load data.", type: "error" });
             } finally {
@@ -284,33 +294,28 @@ const ModifyTimetablePage = () => {
         const { sem, batch } = confirmDeleteModal;
         setIsLoading(true);
         try {
-            const response = await fetch(`${API_URL}/api/admin/delete-timetable`, {
-                method: 'DELETE',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sem, batch }),
-                credentials: 'include'
-            });
+            // DELETE /api/admin/delete-timetable { sem, batch } -> { message, deletedData }
+            const result = await sectorAdminApi.deleteTimetable({ sem, batch });
 
-            const result = await response.json();
+            // Remove from local state to update UI
+            setSemGroups(prevGroups => prevGroups.map(group => {
+                if (group.semester === sem) {
+                    return {
+                        ...group,
+                        batches: group.batches.filter(b => b.batch !== batch)
+                    };
+                }
+                return group;
+            }).filter(group => group.batches.length > 0)); // Remove semester group if empty
 
-            if (response.ok) {
-                // Remove from local state to update UI
-                setSemGroups(prevGroups => prevGroups.map(group => {
-                    if (group.semester === sem) {
-                        return {
-                            ...group,
-                            batches: group.batches.filter(b => b.batch !== batch)
-                        };
-                    }
-                    return group;
-                }).filter(group => group.batches.length > 0)); // Remove semester group if empty
-
-                setStatusModal({ isOpen: true, title: "Deleted", message: result.message, type: "success" });
-            } else {
-                setStatusModal({ isOpen: true, title: "Delete Failed", message: result.message || "Unknown error", type: "error" });
-            }
+            setStatusModal({ isOpen: true, title: "Deleted", message: result.message, type: "success" });
         } catch (error) {
-            setStatusModal({ isOpen: true, title: "Error", message: "Network error occurred.", type: "error" });
+            if (error.status === 401) { logout(); return; }
+            if (error.status === 0) {
+                setStatusModal({ isOpen: true, title: "Error", message: "Network error occurred.", type: "error" });
+            } else {
+                setStatusModal({ isOpen: true, title: "Delete Failed", message: error.message || "Unknown error", type: "error" });
+            }
         } finally {
             setIsLoading(false);
             setConfirmDeleteModal({ isOpen: false, sem: '', batch: '' });
@@ -323,9 +328,12 @@ const ModifyTimetablePage = () => {
         setIsLoading(true);
         try {
             // A. Fetch Courses for this Semester (to populate dropdowns)
-            const semRes = await fetch(`${API_URL}/api/get-sem-info/${sem}`, { credentials: "include" });
-            const semInfo = await semRes.json();
+            const semInfo = await sectorAdminApi.getSemesterInfo(sem);
             if (semInfo.success && semInfo.data) setCourseOptions(semInfo.data.courses || []);
+
+            // A2. The saved timetable comes from GET /api/admin/gettimetable?sem=&batch= -> timeTable.weekSchedule
+            const saved = await sectorAdminApi.getTimetable({ sem, batch: batchData.batch });
+            const savedSchedule = Array.isArray(saved.timeTable?.weekSchedule) ? saved.timeTable.weekSchedule : [];
 
             // B. Initialize Editor State
             setConfig(prev => ({ ...prev, sem: sem, batch: batchData.batch }));
@@ -336,7 +344,7 @@ const ModifyTimetablePage = () => {
             const newFacultyMapping = {};
             
             const newSchedule = days.map((dayName, dIdx) => {
-                const dayObj = batchData.weekSchedule.find(d => d.day === dayName) || { periods: [] };
+                const dayObj = savedSchedule.find(d => d.day === dayName) || { periods: [] };
                 return {
                     day: dayName,
                     periods: dayObj.periods.map((p, pIdx) => {
@@ -375,8 +383,9 @@ const ModifyTimetablePage = () => {
             window.scrollTo(0, 0);
 
         } catch (error) {
+            if (error.status === 401) { logout(); return; }
             console.error(error);
-            setStatusModal({ isOpen: true, title: "Error", message: "Failed to load timetable details.", type: "error" });
+            setStatusModal({ isOpen: true, title: "Error", message: error.message || "Failed to load timetable details.", type: "error" });
         } finally {
             setIsLoading(false);
         }
@@ -460,25 +469,19 @@ const ModifyTimetablePage = () => {
         };
 
         try {
-            const response = await fetch(`${API_URL}/api/admin/modifytimetable`, {
-                method: "PATCH", 
-                headers: { "Content-Type": "application/json" }, 
-                body: JSON.stringify(payload), 
-                credentials: "include"
-            });
-            
-            if (response.status === 401 || response.status === 403) { logout(); return; }
-            const result = await response.json();
-            
-            if (response.ok) {
-                setStatusModal({ isOpen: true, title: "Success", message: "Timetable updated successfully.", type: "success" });
-                setBackendResponse(result);
-                setShowPreview(false);
-            } else {
-                setStatusModal({ isOpen: true, title: "Update Failed", message: result.message || "Unknown error", type: "error" });
-            }
+            // PATCH /api/admin/modifytimetable { sem, batch, weekSchedule } -> { message, timetable }
+            const result = await sectorAdminApi.modifyTimetable(payload);
+            setStatusModal({ isOpen: true, title: "Success", message: result.message || "Timetable modified successfully.", type: "success" });
+            setBackendResponse(result);
+            setShowPreview(false);
+            try { await refreshTimetables(); } catch { /* the list is refreshed again the next time it loads */ }
         } catch (error) {
-            setStatusModal({ isOpen: true, title: "Network Error", message: "Could not connect to server.", type: "error" });
+            if (error.status === 401) { logout(); return; }
+            if (error.status === 0) {
+                setStatusModal({ isOpen: true, title: "Network Error", message: "Could not connect to server.", type: "error" });
+            } else {
+                setStatusModal({ isOpen: true, title: "Update Failed", message: error.message || "Unknown error", type: "error" });
+            }
         } finally {
             setIsSubmitting(false);
         }

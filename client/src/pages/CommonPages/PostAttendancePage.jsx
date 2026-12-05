@@ -2,16 +2,15 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Html5Qrcode } from 'html5-qrcode';
 import { useAuth } from '../../context/AuthContext';
-import { getDashboardPath } from '../../utils/roleDashboard';
+import { getDashboardPath, ROLES } from '../../utils/roleDashboard';
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { formatSectorLabel } from '../../utils/contextLabel';
 import {
     Check, LogOut, ScanLine, ArrowRight, BookOpen, ChevronDown,
     Users, ArrowLeft, CheckCircle2, XCircle, AlertTriangle,
     Loader2, ShieldCheck, CameraOff, Info, Clock, Wifi,
     WifiOff, Signal, Lock, Layers, Calendar, Unlock
 } from 'lucide-react';
-
-// Environment Variable
-const BACKEND_URL = import.meta.env.VITE_BASE_URL || 'http://localhost:5000';
 
 // --- UTILITIES ---
 const toggleFullScreen = (action) => {
@@ -23,7 +22,7 @@ const toggleFullScreen = (action) => {
     if (action === 'enter' && !doc.fullscreenElement && requestFullScreen) {
         requestFullScreen.call(docEl).catch(err => console.log("Fullscreen blocked:", err));
     } else if (action === 'exit' && doc.fullscreenElement && cancelFullScreen) {
-        cancelFullScreen.call(doc).catch(err => {});
+        cancelFullScreen.call(doc).catch(() => {});
     }
 };
 
@@ -44,15 +43,11 @@ const getSessionForIST = () => {
     return (minutesSinceMidnight < FN_START || minutesSinceMidnight > AN_END) ? 'FN' : 'AN';
 };
 
-const safeFetchJson = async (url, options) => {
-    try {
-        const res = await fetch(url, options);
-        const data = await res.json().catch(() => ({}));
-        return { ok: res.ok, data };
-    } catch (err) {
-        return { ok: false, data: null, error: err };
-    }
-};
+// YYYY-MM-DD in IST, so the date always agrees with the IST-based session above (toISOString would be UTC).
+const getDateForIST = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+
+const BACKUP_MAX_ATTEMPTS = 3;
+const IDLE_BACKUP = { status: 'idle', failures: 0, key: null, date: null, session: null };
 
 // ============================================================================
 // 1. VISUAL SUB-COMPONENTS (V1 Visuals Restored)
@@ -101,7 +96,7 @@ const CircularProgress = ({ percentage, size = 160, strokeWidth = 12 }) => {
     );
 };
 
-const SessionTimer = ({ startTime }) => {
+const SessionTimer = () => {
     const [seconds, setSeconds] = useState(0);
     useEffect(() => {
         const timer = setInterval(() => setSeconds(s => s + 1), 1000);
@@ -151,7 +146,7 @@ const NetworkErrorModal = ({ onClose }) => (
 );
 
 // MODIFIED: Modal attached to top to avoid keyboard overlap
-const ConfirmModal = ({ message, onConfirm, onCancel, requireTyping, validationString, validateNet }) => {
+const ConfirmModal = ({ message, onConfirm, onCancel, requireTyping, validationString, validateNet, title = 'Confirmation', confirmLabel = 'Confirm' }) => {
     const [confirmInput, setConfirmInput] = useState('');
     const validationTarget = requireTyping ? "EXIT" : (validationString || "CONFIRM");
     const displayHint = requireTyping ? "EXIT" : (validationString ? "YOUR USERNAME" : "CONFIRM");
@@ -170,7 +165,7 @@ const ConfirmModal = ({ message, onConfirm, onCancel, requireTyping, validationS
                 <div className={`w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center mx-auto mb-4 sm:mb-6 ${isDestructive ? 'bg-rose-50 text-rose-500' : 'bg-blue-50 text-blue-600'}`}>
                     {isDestructive ? <AlertTriangle className="w-7 h-7 sm:w-8 sm:h-8" /> : <ShieldCheck className="w-7 h-7 sm:w-8 sm:h-8" />}
                 </div>
-                <h3 className="text-xl sm:text-2xl font-black text-center text-slate-900 mb-2 leading-tight">Confirmation</h3>
+                <h3 className="text-xl sm:text-2xl font-black text-center text-slate-900 mb-2 leading-tight">{title}</h3>
                 <p className="text-slate-500 text-center mb-6 sm:mb-8 text-sm font-medium leading-relaxed px-1">{message}</p>
                 <div className="mb-6 sm:mb-8 relative group">
                     <div className="absolute inset-y-0 left-0 flex items-center pl-4 sm:pl-5 pointer-events-none">{isMatch ? <Unlock className={`w-5 h-5 ${isDestructive ? 'text-rose-500' : 'text-blue-500'} transition-colors`} /> : <Lock className="w-5 h-5 text-slate-300 transition-colors" />}</div>
@@ -179,7 +174,7 @@ const ConfirmModal = ({ message, onConfirm, onCancel, requireTyping, validationS
                 </div>
                 <div className="flex gap-3">
                     <button onClick={onCancel} className="flex-1 py-3.5 sm:py-4 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold rounded-2xl transition-colors text-xs sm:text-sm active:scale-95">Cancel</button>
-                    <button onClick={handleConfirmClick} disabled={!isMatch} className={`flex-[1.5] py-3.5 sm:py-4 rounded-2xl font-bold text-white shadow-xl transition-all duration-300 flex items-center justify-center gap-2 text-xs sm:text-sm active:scale-95 ${isMatch ? `${activeColor} ${shadowColor} scale-100` : 'bg-slate-300 cursor-not-allowed scale-95 opacity-70'}`}>{isMatch ? (isDestructive ? 'Exit Session' : 'Confirm') : 'Locked'} {isMatch && <ArrowRight className="w-4 h-4" />}</button>
+                    <button onClick={handleConfirmClick} disabled={!isMatch} className={`flex-[1.5] py-3.5 sm:py-4 rounded-2xl font-bold text-white shadow-xl transition-all duration-300 flex items-center justify-center gap-2 text-xs sm:text-sm active:scale-95 ${isMatch ? `${activeColor} ${shadowColor} scale-100` : 'bg-slate-300 cursor-not-allowed scale-95 opacity-70'}`}>{isMatch ? (isDestructive ? 'Exit Session' : confirmLabel) : 'Locked'} {isMatch && <ArrowRight className="w-4 h-4" />}</button>
                 </div>
             </div>
         </div>
@@ -190,12 +185,17 @@ const ConfirmModal = ({ message, onConfirm, onCancel, requireTyping, validationS
 // 2. MAIN COMPONENT
 // ============================================================================
 export default function PostAttendancePage() {
-    const { user } = useAuth();
+    const { user, logout } = useAuth();
     const navigate = useNavigate();
+    // Sector Admin: Semester -> Batch -> Course, and NO sector is ever sent (the backend resolves it).
+    // Faculty: Semester -> Sector (from GET /api/accessible-sectors) -> Batch -> Course, and that sector is sent.
+    const isSectorAdmin = user?.role === ROLES.SECTOR_ADMIN;
 
     // --- State ---
     const [view, setView] = useState('splash');
     const [semester, setSemester] = useState('');
+    const [sector, setSector] = useState(''); // Faculty only
+    const [accessible, setAccessible] = useState({ data: {}, loading: !isSectorAdmin, error: '' });
     const [batch, setBatch] = useState('');
     const [course, setCourse] = useState('');
     const [semesterConfig, setSemesterConfig] = useState([]);
@@ -205,7 +205,6 @@ export default function PostAttendancePage() {
     const [attendanceReport, setAttendanceReport] = useState(null);
     const [isLoadingData, setIsLoadingData] = useState(false);
     const [isOnline, setIsOnline] = useState(navigator.onLine);
-    const [sessionStartTime, setSessionStartTime] = useState(null);
 
     // Scanner
     const [scanResult, setScanResult] = useState({ rollNumber: null, message: 'Align QR Code', type: 'info' });
@@ -214,8 +213,11 @@ export default function PostAttendancePage() {
     const [isPaused, setIsPaused] = useState(false);
     const [cooldown, setCooldown] = useState(0);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    // Backup-before-publish: idle -> running -> success | failed (retry) ; after 3 failures publishing is allowed manually.
+    const [backup, setBackup] = useState(IDLE_BACKUP);
+    const actionInFlight = useRef(false); // blocks a second backup/publish while one is running
     const [lastScanned, setLastScanned] = useState(null);
-    const [cameraError, setCameraError] = useState(null);
+    const [, setCameraError] = useState(null);
 
     // UI
     const [userMsg, setUserMsg] = useState({ text: null, type: 'info' });
@@ -310,24 +312,59 @@ export default function PostAttendancePage() {
         return () => clearInterval(timer);
     }, [cooldown]);
 
-    // Data Fetching
+    // Faculty: the sectors they may use, per semester (GET /api/accessible-sectors). Sector Admin never calls this.
+    useEffect(() => {
+        if (!user || isSectorAdmin) return undefined;
+        let cancelled = false;
+        sectorAdminApi.getAccessibleSectors()
+            .then((response) => { if (!cancelled) setAccessible({ data: response.data && typeof response.data === 'object' ? response.data : {}, loading: false, error: '' }); })
+            .catch((err) => {
+                if (cancelled) return;
+                if (err.status === 401) { logout(); return; }
+                setAccessible({ data: {}, loading: false, error: err.message });
+            });
+        return () => { cancelled = true; };
+    }, [user, isSectorAdmin, logout]);
+
+    const availableSectors = Array.isArray(accessible.data[semester]) ? accessible.data[semester] : [];
+    const sectorReady = isSectorAdmin || Boolean(sector);
+
+    // Semester changed: clear what depends on it; a single accessible sector is selected for Faculty.
+    useEffect(() => {
+        setSector(!isSectorAdmin && availableSectors.length === 1 ? availableSectors[0] : '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [semester, accessible.data, isSectorAdmin]);
+
+    // Data Fetching -> batches and courses. Sector Admin: GET /api/get-sem-info?semname= (no sector).
+    // Faculty: GET /api/get-sem-info?semname=&sector= and only once an accessible sector is selected for this semester.
+    // Semester or sector changes clear the batch/course options before the new response arrives.
     useEffect(() => {
         setSemesterConfig([]); setAvailableBatches([]); setAvailableCourses([]); setBatch(''); setCourse('');
-        if (!semester) return;
+        if (!semester) return undefined;
+        if (!isSectorAdmin && !availableSectors.includes(sector)) return undefined;
+        let cancelled = false;
         const fetchConfig = async () => {
             setIsLoadingData(true);
             try {
-                const response = await fetch(`${BACKEND_URL}/api/get-sem-config/${semester}`, { method: 'GET', credentials: 'include' });
-                const result = await response.json();
-                if (result.success && result.data?.config) {
-                    setSemesterConfig(result.data.config);
-                    setAvailableBatches(result.data.config.map(item => item.name));
-                }
-            } catch (err) { setUserMsg({ text: "Failed to load config.", type: "error" }); }
-            finally { setIsLoadingData(false); }
+                const info = isSectorAdmin
+                    ? await sectorAdminApi.getSemesterInfo(semester)
+                    : await sectorAdminApi.getFacultySemesterInfo({ semname: semester, sector });
+                if (cancelled) return;
+                if (info.data?.isActive === false) { setUserMsg({ text: `Semester ${semester} is not active.`, type: 'error' }); return; }
+                const courses = Array.isArray(info.data?.courses) ? info.data.courses : [];
+                const batches = Array.isArray(info.data?.batches) ? info.data.batches : [];
+                setSemesterConfig(batches.map(name => ({ name, availableCourses: courses })));
+                setAvailableBatches(batches);
+            } catch (err) {
+                if (cancelled) return;
+                if (err.status === 401 || err.status === 403) { logout(); return; }
+                setUserMsg({ text: err.message || "Failed to load config.", type: "error" });
+            } finally { if (!cancelled) setIsLoadingData(false); }
         };
         fetchConfig();
-    }, [semester]);
+        return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [semester, sector, isSectorAdmin, logout]);
 
     useEffect(() => {
         if (!batch || semesterConfig.length === 0) { setAvailableCourses([]); setCourse(''); return; }
@@ -335,6 +372,11 @@ export default function PostAttendancePage() {
         setAvailableCourses(batchConfig?.availableCourses || []);
         setCourse('');
     }, [batch, semesterConfig]);
+
+    // Scanned attendance and its backup belong to one exact configuration: any change discards both.
+    useEffect(() => {
+        setPresentMap({}); setScanCount(0); setLastScanned(null); setBackup(IDLE_BACKUP);
+    }, [semester, sector, batch, course]);
 
     // QR Init (Using your V1 Logic specifically)
     useEffect(() => {
@@ -351,7 +393,7 @@ export default function PostAttendancePage() {
                     aspectRatio: isMobile ? 0.75 : 1.777
                 };
                 await scanner.start({ facingMode: 'environment' }, config, (decoded) => scanCallback.current?.(decoded), () => {});
-            } catch (err) { if (mounted) setCameraError("Camera permission denied."); }
+            } catch { if (mounted) setCameraError("Camera permission denied."); }
         };
         startScanner();
         return () => { mounted = false; if(scanner.isScanning) scanner.stop().catch(console.error); };
@@ -361,23 +403,31 @@ export default function PostAttendancePage() {
         e.preventDefault();
         setIsLoadingData(true);
         try {
-            const response = await fetch(`${BACKEND_URL}/api/students-by-batch/?semname=${semester}&batch=${batch}`, { method: 'GET', credentials: 'include' });
-            const result = await response.json();
-            if (result.students && Array.isArray(result.students)) {
+            // Sector Admin: ?semname&batch (no sector). Faculty: ?semname&batch&sector=<selected accessible sector>.
+            const result = isSectorAdmin
+                ? await sectorAdminApi.getStudentsByBatch({ semname: semester, batch })
+                : await sectorAdminApi.getFacultyStudentsByBatch({ semname: semester, batch, sector });
+            if (Array.isArray(result.students) && result.students.length > 0) {
                 setValidStudentSet(new Set(result.students));
                 setView('preview');
             } else { setUserMsg({ text: "No students found.", type: "error" }); }
-        } catch { setUserMsg({ text: "Error fetching students.", type: "error" }); }
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            setUserMsg({ text: err.message || "Error fetching students.", type: "error" });
+        }
         finally { setIsLoadingData(false); }
     };
 
-    const handleStartScanning = () => { toggleFullScreen('enter'); setSessionStartTime(new Date()); setView('scanner'); };
+    const handleStartScanning = () => { toggleFullScreen('enter'); setView('scanner'); };
     const handleExitSession = () => { toggleFullScreen('exit'); navigate(getDashboardPath(user?.role), { replace: true }); };
     const handleCancelExit = () => { setShowExitModal(false); toggleFullScreen('enter'); };
     const handleCancelFinish = () => { setShowFinishConfirm(false); toggleFullScreen('enter'); };
 
+    // Once the session is finished (backup started) the scanned list is frozen, so the backup always matches what is published.
+    const scanLocked = backup.status !== 'idle';
+
     const handleScan = useCallback((text) => {
-        if (processingRef.current || isPaused || cooldown > 0) return;
+        if (processingRef.current || isPaused || cooldown > 0 || scanLocked) return;
         processingRef.current = true;
         setIsPaused(true);
 
@@ -436,57 +486,93 @@ export default function PostAttendancePage() {
                 setCooldown(3);
             }
         }
-    }, [isPaused, cooldown, presentMap, validStudentSet]);
+    }, [isPaused, cooldown, presentMap, validStudentSet, scanLocked]);
 
     scanCallback.current = handleScan;
 
     const handleFinishClick = () => { if (checkInternetConnection()) setShowFinishConfirm(true); };
 
-    const submitAttendance = async () => {
+    // The attendance this screen is working on: its backup is only valid for exactly this configuration.
+    const configKey = `${semester}|${isSectorAdmin ? '' : sector}|${batch}|${course}`;
+    const backupMatches = backup.key === configKey;
+    const backupRunning = backup.status === 'running';
+    const canPublish = backupMatches && (backup.status === 'success' || (backup.status === 'failed' && backup.failures >= BACKUP_MAX_ATTEMPTS));
+
+    // Step 1 (the "Finish Session" confirm, and every retry): POST /api/backup-att. Publishing is never started from here.
+    const runBackup = async () => {
+        if (actionInFlight.current || isSubmitting) return;
         if (!checkInternetConnection()) return;
-        setShowFinishConfirm(false);
+        actionInFlight.current = true;
+        // The date and session are fixed on the first attempt so a retry and the publish describe the same session.
+        const first = !backupMatches;
+        const date = first ? getDateForIST() : backup.date;
+        const session = first ? getSessionForIST() : backup.session;
+        const failures = first ? 0 : backup.failures;
+        setBackup({ status: 'running', failures, key: configKey, date, session });
+        setUserMsg({ text: null, type: 'info' });
+        try {
+            const studentRolls = Object.keys(presentMap);
+            // Sector Admin: no sector in the body. Faculty: the sector selected from /api/accessible-sectors.
+            const backupResponse = isSectorAdmin
+                ? await sectorAdminApi.backupAttendance({ studentRolls, batch, sem: semester, session, date })
+                : await sectorAdminApi.backupFacultyAttendance({ studentRolls, batch, sem: semester, sector, session, date });
+            const recorded = Number(backupResponse?.data?.studentsRecorded);
+            setBackup({ status: 'success', failures, key: configKey, date, session, recorded: Number.isFinite(recorded) ? recorded : null });
+            setUserMsg({ text: 'Backup created successfully.', type: 'info' });
+        } catch (err) {
+            if (err.status === 401 || err.status === 403) { logout(); return; }
+            const used = failures + 1;
+            setBackup({ status: 'failed', failures: used, key: configKey, date, session });
+            setUserMsg({
+                text: used >= BACKUP_MAX_ATTEMPTS ? `Backup failed after ${BACKUP_MAX_ATTEMPTS} attempts. You can continue to publish attendance.` : `Backup could not be created. Attendance posting is still locked. (${used}/${BACKUP_MAX_ATTEMPTS})`,
+                type: 'error'
+            });
+        } finally { actionInFlight.current = false; }
+    };
+
+    const handleFinishConfirmed = () => { setShowFinishConfirm(false); runBackup(); };
+
+    // Step 2: POST /api/attendance-mark-qr, only once the backup succeeded or its 3 attempts are used up (always a manual click).
+    const submitAttendance = async () => {
+        if (actionInFlight.current || !canPublish) return;
+        if (!checkInternetConnection()) return;
+        actionInFlight.current = true;
         setIsSubmitting(true);
 
-        const submissionDate = new Date().toISOString().split('T')[0];
-        const attendancePayload = { semname: semester, batch, date: submissionDate, course, presentMap };
-        const backupPayload = { sem: semester, batch, session: getSessionForIST(), date: submissionDate, studentRolls: Object.keys(presentMap) };
-
+        const report = { semname: semester, batch, date: backup.date, course, presentMap };
         try {
-            const [attendanceRes, backupRes] = await Promise.all([
-                safeFetchJson(`${BACKEND_URL}/api/attendance-mark-qr`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(attendancePayload), credentials: 'include'
-                }),
-                safeFetchJson(`${BACKEND_URL}/api/backup-att`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(backupPayload), credentials: 'include'
-                })
-            ]);
-
-            console.log('Attendance response:', attendanceRes);
-            console.log('Backup response:', backupRes);
-
-            const attendanceSuccess = attendanceRes.ok || attendanceRes.data?.message?.toLowerCase().includes("already posted");
-            const backupSuccess = backupRes.ok && backupRes.data?.success;
-
-            if (attendanceSuccess) {
-                setAttendanceReport({ ...attendanceRes.data, status: attendanceRes.ok ? 'success' : 'error' });
-                setView('summary');
-                toggleFullScreen('exit');
-                setUserMsg(backupSuccess
-                    ? { text: "Attendance submitted and backup saved successfully.", type: "info" }
-                    : { text: "Attendance submitted, but backup failed to save.", type: "error" });
-            } else if (backupSuccess) {
-                setAttendanceReport({ message: "Submission failed, but your attendance record was saved and reported to admin.", status: 'error' });
+            // Sector Admin: no sector in the body. Faculty: the selected accessible sector.
+            const data = isSectorAdmin
+                ? await sectorAdminApi.postAttendanceMarkQr(report)
+                : await sectorAdminApi.postFacultyAttendanceMarkQr({ ...report, sector });
+            setAttendanceReport({ ...data, status: 'success' });
+            setView('summary');
+            toggleFullScreen('exit');
+        } catch (err) {
+            if (err.status === 401 || err.status === 403) { logout(); return; }
+            if (/already posted/i.test(err.message || '')) {
+                setAttendanceReport({ message: err.message, status: 'error' });
                 setView('summary');
                 toggleFullScreen('exit');
             } else {
-                setUserMsg({ text: attendanceRes.data?.message || "Submission failed.", type: "error" });
+                setUserMsg({ text: err.message ? `Attendance could not be submitted. ${err.message}` : 'Attendance could not be submitted.', type: 'error' });
             }
-        } finally { setIsSubmitting(false); }
+        } finally { actionInFlight.current = false; setIsSubmitting(false); }
     };
 
     // ========================================================================
     // RENDER FUNCTIONS
     // ========================================================================
+
+    // Compact identity of this session: [SECTOR] Batch · Sem · Course (Sector Admin has no sector in state; the backend resolves it)
+    const sessionChips = (dark) => (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] sm:text-xs font-bold">
+            {!isSectorAdmin && sector && <span className={`px-2 py-0.5 rounded-full border tracking-widest ${dark ? 'bg-blue-500/20 border-blue-400/30 text-blue-200' : 'bg-blue-50 border-blue-100 text-blue-700'}`}>{formatSectorLabel(sector)}</span>}
+            <span className={`px-2 py-0.5 rounded-full border ${dark ? 'bg-white/10 border-white/10 text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>Batch {batch}</span>
+            <span className={`px-2 py-0.5 rounded-full border ${dark ? 'bg-white/10 border-white/10 text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>Sem {semester}</span>
+            {course && <span className={`px-2 py-0.5 rounded-full border ${dark ? 'bg-white/10 border-white/10 text-slate-200' : 'bg-slate-100 border-slate-200 text-slate-600'}`}>{course}</span>}
+        </div>
+    );
 
     const renderSplash = () => (
         <div className="flex flex-col items-center justify-center text-center px-4 sm:px-6 animate-fade-in min-h-[60vh] sm:min-h-[80vh] relative">
@@ -495,7 +581,7 @@ export default function PostAttendancePage() {
             </div>
             <div className="mb-8 sm:mb-10 relative mt-10">
                 <div className="absolute inset-0 bg-blue-500 blur-3xl opacity-20 rounded-full animate-pulse"></div>
-                {user?.role === 'admin' ? <ShieldCheck className="w-20 h-20 sm:w-24 sm:h-24 text-blue-600 relative z-10" /> : <BookOpen className="w-20 h-20 sm:w-24 sm:h-24 text-blue-600 relative z-10" />}
+                {user?.role === 'SECTOR_ADMIN' ? <ShieldCheck className="w-20 h-20 sm:w-24 sm:h-24 text-blue-600 relative z-10" /> : <BookOpen className="w-20 h-20 sm:w-24 sm:h-24 text-blue-600 relative z-10" />}
             </div>
             <h1 className="text-4xl sm:text-7xl font-black text-slate-900 tracking-tight mb-4">
                 Attendance<span className="text-blue-600">Scanner</span>
@@ -516,11 +602,19 @@ export default function PostAttendancePage() {
                 <form onSubmit={handleFetchStudents} className="space-y-4 sm:space-y-6">
                     <div className="space-y-2">
                         <label className="text-xs font-bold text-slate-400 uppercase tracking-wider ml-1">Academic Semester</label>
-                        <div className="relative"><select value={semester} onChange={e => setSemester(e.target.value)} required className="w-full bg-slate-50 border-2 border-slate-100 hover:border-blue-200 rounded-2xl py-3.5 sm:py-4 px-4 sm:px-5 font-bold text-slate-700 appearance-none outline-none focus:border-blue-500 transition-all cursor-pointer text-sm sm:text-base"><option value="" disabled>Select Semester</option>{SEMESTERS.map(s => <option key={s} value={s}>Semester {s}</option>)}</select><ChevronDown className="absolute right-5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"/></div>
+                        <div className="relative"><select value={semester} onChange={e => { setSemester(e.target.value); setSector(''); }} required className="w-full bg-slate-50 border-2 border-slate-100 hover:border-blue-200 rounded-2xl py-3.5 sm:py-4 px-4 sm:px-5 font-bold text-slate-700 appearance-none outline-none focus:border-blue-500 transition-all cursor-pointer text-sm sm:text-base"><option value="" disabled>Select Semester</option>{SEMESTERS.map(s => <option key={s} value={s}>Semester {s}</option>)}</select><ChevronDown className="absolute right-5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"/></div>
                     </div>
+                    {!isSectorAdmin && (
+                        <div className="space-y-2">
+                            <label className="text-xs font-bold text-slate-400 uppercase tracking-wider ml-1">Sector</label>
+                            <div className="relative"><select value={sector} onChange={e => setSector(e.target.value)} required disabled={!semester || accessible.loading || availableSectors.length === 0} className="w-full bg-slate-50 border-2 border-slate-100 hover:border-blue-200 rounded-2xl py-3.5 sm:py-4 px-4 sm:px-5 font-bold text-slate-700 appearance-none outline-none focus:border-blue-500 transition-all cursor-pointer disabled:opacity-50 text-sm sm:text-base"><option value="" disabled>{accessible.loading ? 'Loading...' : semester && availableSectors.length === 0 ? 'No sector available' : 'Select Sector'}</option>{availableSectors.map(s => <option key={s} value={s}>{s.toUpperCase()}</option>)}</select><ChevronDown className="absolute right-5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"/></div>
+                            {accessible.error && <p className="text-xs font-semibold text-rose-500 ml-1">{accessible.error}</p>}
+                            {!accessible.error && semester && !accessible.loading && availableSectors.length === 0 && <p className="text-xs font-semibold text-amber-600 ml-1">No accessible sectors available for this semester.</p>}
+                        </div>
+                    )}
                     <div className="space-y-2">
                         <label className="text-xs font-bold text-slate-400 uppercase tracking-wider ml-1">Student Batch</label>
-                        <div className="relative"><select value={batch} onChange={e => setBatch(e.target.value)} required disabled={!semester} className="w-full bg-slate-50 border-2 border-slate-100 hover:border-blue-200 rounded-2xl py-3.5 sm:py-4 px-4 sm:px-5 font-bold text-slate-700 appearance-none outline-none focus:border-blue-500 transition-all cursor-pointer disabled:opacity-50 text-sm sm:text-base"><option value="" disabled>Select Batch</option>{availableBatches.map(b => <option key={b} value={b}>{b}</option>)}</select><ChevronDown className="absolute right-5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"/></div>
+                        <div className="relative"><select value={batch} onChange={e => setBatch(e.target.value)} required disabled={!semester || !sectorReady} className="w-full bg-slate-50 border-2 border-slate-100 hover:border-blue-200 rounded-2xl py-3.5 sm:py-4 px-4 sm:px-5 font-bold text-slate-700 appearance-none outline-none focus:border-blue-500 transition-all cursor-pointer disabled:opacity-50 text-sm sm:text-base"><option value="" disabled>Select Batch</option>{availableBatches.map(b => <option key={b} value={b}>{b}</option>)}</select><ChevronDown className="absolute right-5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none"/></div>
                     </div>
                     <div className="space-y-2">
                         <label className="text-xs font-bold text-slate-400 uppercase tracking-wider ml-1">Course Code</label>
@@ -538,10 +632,12 @@ export default function PostAttendancePage() {
                 <div className="bg-slate-900 p-6 sm:p-8 text-white relative overflow-hidden">
                     <div className="absolute top-0 right-0 w-40 h-40 bg-blue-500/20 rounded-full blur-3xl -mr-10 -mt-10"></div>
                     <h2 className="text-2xl sm:text-3xl font-black relative z-10 mb-1">Pre-Flight</h2>
-                    <p className="text-slate-400 relative z-10 text-xs sm:text-sm font-medium">{validStudentSet.size} students loaded successfully</p>
+                    <p className="text-slate-400 relative z-10 text-xs sm:text-sm font-medium mb-3">{validStudentSet.size} students loaded successfully</p>
+                    <div className="relative z-10">{sessionChips(true)}</div>
                 </div>
                 <div className="p-6 sm:p-8">
                     <div className="grid grid-cols-2 gap-3 sm:gap-4 mb-6 sm:mb-8"><NetworkIndicator isOnline={isOnline} /><div className="bg-blue-50 border-2 border-blue-100 p-3 sm:p-4 rounded-2xl flex flex-col items-center justify-center text-center h-full min-h-[90px]"><Clock className="text-blue-600 w-5 h-5 sm:w-6 sm:h-6 mb-1" /><span className="text-[9px] sm:text-[10px] font-black text-blue-400 uppercase opacity-70">Local Time</span><span className="text-xs sm:text-sm font-bold text-blue-900">{new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</span></div></div>
+                    <p className="text-[11px] sm:text-xs font-semibold text-slate-500 bg-slate-50 border border-slate-100 rounded-2xl px-3 py-2 mb-4 sm:mb-6 leading-snug">After scanning, tap <strong className="text-slate-700">Create Backup</strong> first (only once per session), then publish attendance.</p>
                     <div className="flex flex-col sm:flex-row gap-3"><button onClick={() => setView('selection')} className="flex-1 py-3.5 sm:py-4 bg-white border-2 border-slate-200 font-bold text-slate-600 rounded-2xl hover:bg-slate-50 transition-colors active:scale-95 text-sm">Back</button><button onClick={handleStartScanning} className="flex-[2] py-3.5 sm:py-4 bg-blue-600 text-white font-bold rounded-2xl shadow-xl shadow-blue-200 hover:bg-blue-700 transition-all active:scale-95 flex items-center justify-center gap-2 text-sm">Start Scanning <ShieldCheck className="w-5 h-5" /></button></div>
                 </div>
             </div>
@@ -555,8 +651,14 @@ export default function PostAttendancePage() {
 
             {/* Header */}
             <div className="flex justify-between items-center bg-slate-900/90 backdrop-blur-md p-3 sm:p-4 rounded-[1.5rem] sm:rounded-3xl border border-white/10 text-white mb-2 sm:mb-4 shadow-2xl z-20 shrink-0">
-                <div className="flex flex-col"><h3 className="font-bold text-lg sm:text-xl leading-none">{batch}</h3><p className="text-blue-300 text-[10px] sm:text-xs font-medium tracking-wide uppercase mt-1">{semester}</p></div>
-                <div className="flex items-center gap-2 sm:gap-3"><HeaderNetworkStatus isOnline={isOnline} /><SessionTimer startTime={sessionStartTime} /><button onClick={() => setShowExitModal(true)} className="bg-rose-500/20 p-2 sm:p-2.5 rounded-full text-rose-300 hover:bg-rose-500/30 transition-colors active:scale-95"><LogOut className="w-4 h-4 sm:w-5 sm:h-5" /></button></div>
+                <div className="flex flex-col min-w-0 mr-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                        {!isSectorAdmin && sector && <span className="shrink-0 px-2 py-0.5 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-200 text-[10px] sm:text-xs font-black tracking-widest">{formatSectorLabel(sector)}</span>}
+                        <h3 className="font-bold text-lg sm:text-xl leading-none truncate">{batch}</h3>
+                    </div>
+                    <p className="text-blue-300 text-[10px] sm:text-xs font-medium tracking-wide uppercase mt-1 truncate">Sem {semester}{course ? ` · ${course}` : ''}</p>
+                </div>
+                <div className="flex items-center gap-2 sm:gap-3 shrink-0"><HeaderNetworkStatus isOnline={isOnline} /><SessionTimer /><button onClick={() => setShowExitModal(true)} className="bg-rose-500/20 p-2 sm:p-2.5 rounded-full text-rose-300 hover:bg-rose-500/30 transition-colors active:scale-95"><LogOut className="w-4 h-4 sm:w-5 sm:h-5" /></button></div>
             </div>
 
             {/* Camera Area - Flex Grow to fill space */}
@@ -581,7 +683,36 @@ export default function PostAttendancePage() {
                             <div className="flex items-center gap-3 sm:gap-4"><img src={lastScanned.photo} className="w-10 h-10 sm:w-14 sm:h-14 rounded-full bg-slate-100 object-cover border-2 border-white shadow-md" onError={(e) => e.target.src = `https://ui-avatars.com/api/?name=${lastScanned.rollNumber}`} /><div><p className="text-[9px] sm:text-[10px] text-slate-400 font-bold uppercase tracking-wider">Last Verified</p><p className="font-black text-slate-900 text-lg sm:text-2xl">{lastScanned.rollNumber}</p></div></div><span className="text-xs sm:text-sm font-bold text-slate-400 bg-slate-100 px-2 sm:px-3 py-1 rounded-full">#{scanCount}</span></div>
                     ) : <div className="bg-white/10 backdrop-blur-md p-3 sm:p-4 rounded-[1.5rem] sm:rounded-3xl border border-white/10 text-white/40 text-center text-xs sm:text-sm font-medium h-[64px] sm:h-[88px] flex items-center justify-center">Waiting for first scan...</div>}
 
-                    <button onClick={handleFinishClick} disabled={scanCount === 0 || isSubmitting} className="w-full bg-blue-600 text-white py-4 sm:py-5 rounded-[1.5rem] sm:rounded-2xl font-bold text-lg sm:text-xl hover:bg-blue-700 shadow-xl shadow-blue-900/30 active:scale-95 disabled:opacity-50 disabled:scale-100 transition-all flex items-center justify-center gap-3">{isSubmitting ? <Loader2 className="animate-spin w-6 h-6"/> : <><CheckCircle2 className="w-6 h-6"/> Finish Session ({scanCount})</>}</button>
+                    {scanCount > 0 && (() => {
+                        const status = backupMatches ? backup.status : 'idle';
+                        const tone = status === 'success' ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-200'
+                            : status === 'running' ? 'bg-blue-500/15 border-blue-400/30 text-blue-200'
+                            : status === 'failed' && !canPublish ? 'bg-rose-500/15 border-rose-400/30 text-rose-200'
+                            : 'bg-amber-500/15 border-amber-400/30 text-amber-200';
+                        return (
+                            <div className={`flex items-start gap-2 rounded-2xl border px-3 py-2 text-xs sm:text-sm font-semibold leading-snug ${tone}`} role="status" aria-live="polite">
+                                {status === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                                    : status === 'running' ? <Loader2 className="w-4 h-4 shrink-0 mt-0.5 animate-spin" />
+                                    : status === 'failed' && !canPublish ? <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                                    : <Info className="w-4 h-4 shrink-0 mt-0.5" />}
+                                <span>
+                                    {status === 'success' ? `Backup created${backup.recorded ? ` (${backup.recorded} students)` : ''}. Next: publish attendance.`
+                                        : status === 'running' ? 'Creating backup... please wait.'
+                                        : status === 'failed' && canPublish ? `Backup failed after ${BACKUP_MAX_ATTEMPTS} attempts. You can still publish attendance.`
+                                        : status === 'failed' ? `Backup could not be created. Attendance posting is still locked. (${backup.failures}/${BACKUP_MAX_ATTEMPTS})`
+                                        : 'Backup comes first and is created only once. Verify the batch and course before continuing.'}
+                                </span>
+                            </div>
+                        );
+                    })()}
+                    <button
+                        onClick={canPublish ? submitAttendance : (backupMatches && backup.status === 'failed' ? runBackup : handleFinishClick)}
+                        disabled={scanCount === 0 || isSubmitting || backupRunning}
+                        aria-busy={isSubmitting || backupRunning}
+                        className={`w-full text-white py-4 sm:py-5 rounded-[1.5rem] sm:rounded-2xl font-bold text-lg sm:text-xl shadow-xl active:scale-95 disabled:opacity-50 disabled:scale-100 transition-all flex items-center justify-center gap-3 ${canPublish ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-900/30' : 'bg-blue-600 hover:bg-blue-700 shadow-blue-900/30'}`}
+                    >
+                        {isSubmitting || backupRunning ? <><Loader2 className="animate-spin w-6 h-6"/> <span className="text-base sm:text-lg">{isSubmitting ? 'Publishing...' : 'Creating backup...'}</span></> : <><CheckCircle2 className="w-6 h-6"/> {canPublish ? 'Publish Attendance' : (backupMatches && backup.status === 'failed' ? 'Retry Backup' : 'Create Backup')} ({scanCount})</>}
+                    </button>
                 </div>
             </div>
         </div>
@@ -590,16 +721,20 @@ export default function PostAttendancePage() {
     const renderSummary = () => {
         if (!attendanceReport) return null;
         const total = validStudentSet.size;
-        const present = attendanceReport.presentiesCount || 0;
+        const present = attendanceReport.presentCount ?? attendanceReport.presentiesCount ?? 0;
+        const absent = attendanceReport.absentCount ?? attendanceReport.absenteesCount ?? 0;
         const rate = calculatePercentage(present, total);
-        const mismatched = (attendanceReport.mismatchedStudents || []).filter(s => s && s.trim() !== "");
+        const mismatched = (attendanceReport.mismatchedStudents || []).filter(s => typeof s === 'string' && s.trim() !== "");
+        const backendMessage = typeof attendanceReport.message === 'string' && attendanceReport.message.trim() ? attendanceReport.message.trim() : '';
+        const hasWarnings = mismatched.length > 0;
 
-        if (attendanceReport.status === 'error' && !attendanceReport.presentiesCount) {
+        if (attendanceReport.status === 'error') {
              return (
                 <div className="w-full max-w-md mx-auto bg-white rounded-[2rem] shadow-2xl p-6 sm:p-8 m-4 text-center border-4 border-rose-50 animate-fade-in">
                     <div className="w-16 h-16 sm:w-20 sm:h-20 bg-rose-50 rounded-full flex items-center justify-center mx-auto mb-4 sm:mb-6"><AlertTriangle className="w-8 h-8 sm:w-10 sm:h-10 text-rose-500" /></div>
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 mb-2">Submission Failed</h2>
-                    <p className="text-slate-500 mb-6 sm:mb-8 font-medium">{attendanceReport.message}</p>
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900 mb-2">Attendance Not Submitted</h2>
+                    <div className="flex justify-center mb-4">{sessionChips(false)}</div>
+                    <p className="text-slate-500 mb-6 sm:mb-8 font-medium">{backendMessage || 'Attendance could not be submitted.'}</p>
                     <button onClick={handleExitSession} className="w-full bg-slate-900 text-white py-4 rounded-2xl font-bold transition shadow-xl active:scale-95">Return to Dashboard</button>
                 </div>
             );
@@ -608,15 +743,17 @@ export default function PostAttendancePage() {
         return (
             <div className="w-full max-w-lg mx-auto bg-white rounded-[2.5rem] sm:rounded-[3rem] shadow-2xl overflow-hidden animate-fade-in m-4 border border-slate-100">
                 <div className="bg-slate-50 p-6 sm:p-8 text-center relative border-b border-slate-100">
-                    <h2 className="text-xl sm:text-2xl font-black text-slate-900">Session Complete</h2>
-                    <p className="text-slate-400 text-[10px] sm:text-xs mt-1 uppercase font-bold tracking-widest">{course}</p>
+                    <div className={`w-12 h-12 rounded-full flex items-center justify-center mx-auto mb-3 ${hasWarnings ? 'bg-amber-100 text-amber-600' : 'bg-emerald-100 text-emerald-600'}`}>{hasWarnings ? <AlertTriangle className="w-6 h-6" /> : <CheckCircle2 className="w-6 h-6" />}</div>
+                    <h2 className="text-xl sm:text-2xl font-black text-slate-900">{hasWarnings ? 'Attendance Posted with Warnings' : 'Attendance Posted'}</h2>
+                    <p className="text-slate-500 text-xs sm:text-sm font-medium mt-1">{backendMessage || 'Attendance submitted successfully.'}</p>
+                    <div className="flex justify-center mt-3">{sessionChips(false)}</div>
                 </div>
                 <div className="p-6 sm:p-8 flex flex-col items-center">
                     <div className="mb-6 sm:mb-8 scale-110"><CircularProgress percentage={rate} /></div>
                     <div className="grid grid-cols-3 gap-2 sm:gap-3 w-full mb-6 sm:mb-8">
                         <div className="bg-slate-50 p-3 sm:p-4 rounded-2xl text-center border border-slate-100"><p className="text-[9px] sm:text-[10px] text-slate-400 font-black uppercase tracking-wider mb-1">Total</p><p className="text-lg sm:text-2xl font-black text-slate-900">{total}</p></div>
                         <div className="bg-emerald-50 p-3 sm:p-4 rounded-2xl text-center border border-emerald-100"><p className="text-[9px] sm:text-[10px] text-emerald-600 font-black uppercase tracking-wider mb-1">Present</p><p className="text-lg sm:text-2xl font-black text-emerald-700">{present}</p></div>
-                        <div className="bg-rose-50 p-3 sm:p-4 rounded-2xl text-center border border-rose-100"><p className="text-[9px] sm:text-[10px] text-rose-600 font-black uppercase tracking-wider mb-1">Absent</p><p className="text-lg sm:text-2xl font-black text-rose-700">{attendanceReport.absenteesCount || 0}</p></div>
+                        <div className="bg-rose-50 p-3 sm:p-4 rounded-2xl text-center border border-rose-100"><p className="text-[9px] sm:text-[10px] text-rose-600 font-black uppercase tracking-wider mb-1">Absent</p><p className="text-lg sm:text-2xl font-black text-rose-700">{absent}</p></div>
                     </div>
                     {mismatched.length > 0 && (
                         <div className="w-full mb-6 bg-amber-50 border border-amber-200 rounded-3xl overflow-hidden flex flex-col">
@@ -652,7 +789,7 @@ export default function PostAttendancePage() {
                 {view === 'splash' && renderSplash()} {view === 'selection' && renderSelection()} {view === 'preview' && renderPreview()} {view === 'scanner' && renderScanner()} {view === 'summary' && renderSummary()}
             </div>
             {showExitModal && (<ConfirmModal message="Unsaved data will be permanently lost." requireTyping={true} onConfirm={handleExitSession} onCancel={handleCancelExit} validationString={user?.username || user?.name} validateNet={checkInternetConnection} />)}
-            {showFinishConfirm && (<ConfirmModal message="Finalize and upload attendance list?" requireTyping={false} onConfirm={submitAttendance} onCancel={handleCancelFinish} validationString={user?.username || user?.name} validateNet={checkInternetConnection} />)}
+            {showFinishConfirm && (<ConfirmModal title="Create Backup" confirmLabel="Create Backup" message="A backup of this attendance list is created first, and only once for this session. Check the batch and course, then continue. You can publish right after." requireTyping={false} onConfirm={handleFinishConfirmed} onCancel={handleCancelFinish} validationString={user?.username || user?.name} validateNet={checkInternetConnection} />)}
             {showNetworkErrorModal && <NetworkErrorModal onClose={() => setShowNetworkErrorModal(false)} />}
             {userMsg.text && <div className="fixed top-4 left-1/2 -translate-x-1/2 bg-white px-6 py-3 rounded-full shadow-2xl shadow-slate-200 z-50 flex items-center gap-3 animate-fade-in border border-slate-100 w-11/12 max-w-sm justify-between sm:w-auto"><div className="flex items-center gap-3">{userMsg.type === 'error' ? <AlertTriangle className="text-rose-500 shrink-0"/> : <Info className="text-blue-500 shrink-0"/>}<p className="font-bold text-slate-700 text-xs sm:text-sm">{userMsg.text}</p></div><button onClick={() => setUserMsg({text: null})}><XCircle className="w-5 h-5 text-slate-400 hover:text-slate-600 transition shrink-0"/></button></div>}
         </div>

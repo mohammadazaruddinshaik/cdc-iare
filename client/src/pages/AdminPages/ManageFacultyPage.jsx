@@ -9,6 +9,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
 
 
 // --- CONFIGURATION ---
@@ -82,7 +83,7 @@ const SkeletonCard = () => (
 );
 
 // --- FACULTY ONBOARD SUCCESS MODAL ---
-const FacultyOnboardModal = ({ isOpen, onClose, data }) => {
+const FacultyAssignedModal = ({ isOpen, onClose, data }) => {
     if (!isOpen || !data) return null;
     
     const { faculty, message } = data;
@@ -96,7 +97,7 @@ const FacultyOnboardModal = ({ isOpen, onClose, data }) => {
                     <div className="mx-auto bg-emerald-100 w-20 h-20 rounded-full flex items-center justify-center mb-4 shadow-sm">
                         <Check size={40} className="text-emerald-600" strokeWidth={3} />
                     </div>
-                    <h3 className="text-2xl font-bold text-emerald-800">Faculty Added!</h3>
+                    <h3 className="text-2xl font-bold text-emerald-800">Faculty Assigned!</h3>
                 </div>
                 
                 <div className="p-6">
@@ -108,27 +109,35 @@ const FacultyOnboardModal = ({ isOpen, onClose, data }) => {
                         <div className="bg-slate-50 border border-slate-200 rounded-2xl p-5 mb-6 space-y-4 shadow-inner">
                              <div className="flex items-center gap-4 border-b border-slate-200 pb-4">
                                 <div className="w-14 h-14 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-700 font-bold text-xl shadow-sm">
-                                    {faculty.name ? faculty.name.charAt(0) : 'F'}
+                                    {faculty.facultyid ? faculty.facultyid.charAt(0) : 'F'}
                                 </div>
                                 <div className="min-w-0">
-                                    <h4 className="font-bold text-gray-900 text-lg truncate">{faculty.name}</h4>
-                                    <p className="text-xs text-gray-500 font-mono font-medium">{faculty.id}</p>
+                                    <h4 className="font-bold text-gray-900 text-lg truncate">{faculty.facultyid}</h4>
+                                    <p className="text-xs text-gray-500 font-mono font-medium">Sector {faculty.sector}</p>
                                 </div>
                              </div>
                              
                              <div className="space-y-3">
                                 <div className="flex items-center justify-between bg-white p-3 rounded-xl border border-slate-100">
                                     <div className="flex items-center gap-2 text-gray-500 text-xs font-bold uppercase">
-                                        <Fingerprint size={14}/> Faculty ID
+                                        <GraduationCap size={14}/> Semester
                                     </div>
-                                    <span className="font-mono font-bold text-gray-800 text-sm">{faculty.facultyid}</span>
+                                    <span className="font-bold text-gray-800 text-sm">{faculty.semester}</span>
                                 </div>
                                 <div className="flex items-center justify-between bg-white p-3 rounded-xl border border-slate-100">
                                     <div className="flex items-center gap-2 text-gray-500 text-xs font-bold uppercase">
-                                        <Mail size={14}/> Email
+                                        <LayoutGrid size={14}/> Assigned
                                     </div>
-                                    <span className="font-bold text-gray-800 text-sm truncate max-w-[150px]">{faculty.email}</span>
+                                    <span className="font-bold text-gray-800 text-sm">{(data.assignedBatches || []).join(', ') || '—'}</span>
                                 </div>
+                                {(data.skippedBatches || []).length > 0 && (
+                                    <div className="flex items-center justify-between bg-amber-50 p-3 rounded-xl border border-amber-100">
+                                        <div className="flex items-center gap-2 text-amber-700 text-xs font-bold uppercase">
+                                            <AlertCircle size={14}/> Skipped
+                                        </div>
+                                        <span className="font-bold text-amber-800 text-sm">{data.skippedBatches.join(', ')}</span>
+                                    </div>
+                                )}
                              </div>
                         </div>
                     )}
@@ -137,7 +146,7 @@ const FacultyOnboardModal = ({ isOpen, onClose, data }) => {
                         onClick={onClose} 
                         className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold shadow-lg shadow-emerald-200 transition-all active:scale-95"
                     >
-                        Add Another Faculty
+                        Assign Another Faculty
                     </button>
                 </div>
             </div>
@@ -255,20 +264,11 @@ const ViewAllFaculty = ({ animate, facultyList, isLoading, error, onAction, onDe
 
     useEffect(() => { const h = setTimeout(() => setDebouncedSearch(searchTerm), 300); return () => clearTimeout(h); }, [searchTerm]);
     
-    // Group courses and batches by Semester for UI Display
+    // batches arrives from the backend grouped by semester: { "I": ["A1"], "VIII": ["A3", "A4"] }
     const getGroupedDetails = (faculty) => {
         const grouped = {};
-        // Data from DB: "VI,SN1:CSM601"
-        faculty.subjects_assigned?.forEach(str => {
-            const [left, course] = str.split(':');
-            if (left && course) {
-                const [sem, batch] = left.split(',');
-                if (sem) {
-                    if (!grouped[sem]) grouped[sem] = { courses: new Set(), batches: new Set() };
-                    grouped[sem].courses.add(course);
-                    if (batch) grouped[sem].batches.add(batch);
-                }
-            }
+        Object.entries(faculty.batches && typeof faculty.batches === 'object' ? faculty.batches : {}).forEach(([sem, batches]) => {
+            if (Array.isArray(batches) && batches.length) grouped[sem] = { batches: batches.filter(Boolean) };
         });
         return grouped;
     };
@@ -286,10 +286,10 @@ const ViewAllFaculty = ({ animate, facultyList, isLoading, error, onAction, onDe
     const filtered = useMemo(() => {
         if (!facultyList) return [];
         return facultyList.filter(f => {
-            const matchesSearch = f.name.toLowerCase().includes(debouncedSearch.toLowerCase()) || f.facultyid.toLowerCase().includes(debouncedSearch.toLowerCase());
+            const matchesSearch = (f.name || '').toLowerCase().includes(debouncedSearch.toLowerCase()) || (f.facultyid || '').toLowerCase().includes(debouncedSearch.toLowerCase());
             const matchesDesignation = designationFilter === 'All' || f.designation === designationFilter;
-            // Check if faculty has the filtered semester in their array
-            const matchesSemester = semesterFilter === 'All' || (f.sem && f.sem.includes(semesterFilter));
+            // Does the faculty have batches in the filtered semester?
+            const matchesSemester = semesterFilter === 'All' || Array.isArray(f.batches?.[semesterFilter]);
             return matchesSearch && matchesDesignation && matchesSemester;
         });
     }, [debouncedSearch, designationFilter, semesterFilter, facultyList]);
@@ -353,7 +353,7 @@ const ViewAllFaculty = ({ animate, facultyList, isLoading, error, onAction, onDe
                                     
                                     <div className="space-y-4">
                                         <div className="flex flex-wrap gap-2">
-                                            <InfoTag icon={<Briefcase size={12} />} text={f.designation} color="border-indigo-100 bg-indigo-50 text-indigo-700" />
+                                            {f.designation && <InfoTag icon={<Briefcase size={12} />} text={f.designation} color="border-indigo-100 bg-indigo-50 text-indigo-700" />}
                                         </div>
 
                                         {sortedSems.length > 0 ? sortedSems.map(sem => (
@@ -365,14 +365,6 @@ const ViewAllFaculty = ({ animate, facultyList, isLoading, error, onAction, onDe
                                                 </div>
                                                 
                                                 <div className="space-y-2 pl-1">
-                                                    <div className="flex flex-wrap gap-1.5 items-center">
-                                                        <BookOpen size={10} className="text-teal-500" />
-                                                        {Array.from(grouped[sem].courses).map(c => (
-                                                            <span key={c} className="text-[10px] font-bold text-gray-700 bg-white border border-gray-200 px-1.5 py-0.5 rounded">
-                                                                {c}
-                                                            </span>
-                                                        ))}
-                                                    </div>
                                                     <div className="flex flex-wrap gap-1.5 items-center">
                                                         <LayoutGrid size={10} className="text-blue-500" />
                                                         {Array.from(grouped[sem].batches).map(b => (
@@ -443,7 +435,7 @@ const ViewAllFaculty = ({ animate, facultyList, isLoading, error, onAction, onDe
             </div>
 
             {/* MODALS */}
-            <ModalTemplate isOpen={modalAction.type === 'delete'} onClose={() => setModalAction({type:null,data:null})} onConfirm={handleConfirm} title="Delete Faculty?" message={`Permanently delete ${modalAction.data?.name} (${modalAction.data?.facultyid})?`} confirmText="Yes, Delete" icon={Trash2} colorClass="red" isLoading={isActionLoading} />
+            <ModalTemplate isOpen={modalAction.type === 'delete'} onClose={() => setModalAction({type:null,data:null})} onConfirm={handleConfirm} title="Remove Faculty?" message={`Remove ${modalAction.data?.name} (${modalAction.data?.facultyid}) from your sector? Their batch assignments in this sector will be removed.`} confirmText="Yes, Remove" icon={Trash2} colorClass="red" isLoading={isActionLoading} />
             <ModalTemplate isOpen={modalAction.type === 'reset'} onClose={() => setModalAction({type:null,data:null})} onConfirm={handleConfirm} title="Reset Password?" message={`Are you sure you want to reset the password for ${modalAction.data?.name}?`} confirmText="Confirm Reset" icon={ShieldCheck} colorClass="amber" isLoading={isActionLoading} />
             <ModalTemplate isOpen={modalAction.type === 'show_password'} onClose={() => setModalAction({type:null,data:null})} title="Password Reset Successful" message="The password has been reset successfully." showPassword={modalAction.password} icon={Check} colorClass="green" />
         </div>
@@ -451,120 +443,98 @@ const ViewAllFaculty = ({ animate, facultyList, isLoading, error, onAction, onDe
 };
 
 // --- 2. ADD FACULTY (UPDATED) ---
-const AddFacultyForm = ({ animate, onCancel, onFacultyAdded }) => {
-    const { logout } = useAuth(); // Connect Auth
-    const initialState = { name: "", facultyid: "", email: "", designation: "Assistant Professor" };
-    const [basicInfo, setBasicInfo] = useState(initialState);
-    const [selectedSems, setSelectedSems] = useState([]); 
-    const [semData, setSemData] = useState({});
-    const [loadingSems, setLoadingSems] = useState({});
-    const [assignments, setAssignments] = useState({}); 
-    const [submitting, setSubmitting] = useState(false);
-    
-    // Updated state to hold the full success response object
-    const [successData, setSuccessData] = useState(null);
+// Batches for a semester always come from GET /api/get-sem-info?semname= (never a static list).
+const useSemesterBatches = (sem) => {
+    const { logout } = useAuth();
+    const [state, setState] = useState({ batches: [], loading: false, error: null });
+    const [attempt, setAttempt] = useState(0);
 
-    const handleInfoChange = (e) => {
-        const { name, value } = e.target;
-        setBasicInfo(p => ({ ...p, [name]: value }));
-    };
-
-    const toggleSemester = async (sem) => {
-        const isSelected = selectedSems.includes(sem);
-        if (isSelected) {
-            setSelectedSems(prev => prev.filter(s => s !== sem));
-             setAssignments(prev => {
-                const next = { ...prev };
-                delete next[sem];
-                return next;
+    useEffect(() => {
+        if (!sem) { setState({ batches: [], loading: false, error: null }); return undefined; }
+        let cancelled = false;
+        setState({ batches: [], loading: true, error: null });
+        sectorAdminApi.getSemesterInfo(sem)
+            .then((result) => { if (!cancelled) setState({ batches: Array.isArray(result.data?.batches) ? result.data.batches : [], loading: false, error: null }); })
+            .catch((err) => {
+                if (cancelled) return;
+                if (err.status === 401) { logout(); return; }
+                setState({ batches: [], loading: false, error: err.message || 'Failed to load semester data' });
             });
-        } else {
-            setSelectedSems(prev => [...prev, sem]);
-            if (!semData[sem]) {
-                setLoadingSems(prev => ({ ...prev, [sem]: true }));
-                try {
-                    const res = await fetch(`${API_BASE_URL}/api/get-sem-info/${sem}`, { credentials: "include" });
-                    
-                    if (res.status === 401 || res.status === 403) { logout(); return; }
-                    
-                    const json = await res.json();
-                    if (json.success) setSemData(prev => ({ ...prev, [sem]: json.data }));
-                    else throw new Error("Failed to load semester data");
-                } catch (err) { console.error(err); } finally { setLoadingSems(prev => ({ ...prev, [sem]: false })); }
-            }
-        }
-    };
+        return () => { cancelled = true; };
+    }, [sem, attempt, logout]);
 
-    const toggleBatchForCourse = (sem, course, batch) => {
-        setAssignments(prev => {
-            const semAssignments = prev[sem] || {};
-            const courseBatches = semAssignments[course] || [];
-            let newCourseBatches = courseBatches.includes(batch) ? courseBatches.filter(b => b !== batch) : [...courseBatches, batch];
-            if (newCourseBatches.length === 0) {
-                const newSemAssignments = { ...semAssignments };
-                delete newSemAssignments[course];
-                return { ...prev, [sem]: newSemAssignments };
-            }
-            return { ...prev, [sem]: { ...semAssignments, [course]: newCourseBatches } };
-        });
-    };
+    return { ...state, retry: () => setAttempt(n => n + 1) };
+};
 
-    const resetForm = () => {
-        setBasicInfo(initialState);
-        setSelectedSems([]);
-        setAssignments({});
-    };
+// One semester at a time, with that semester's batches as toggles (the backend assigns per semester).
+const SemesterBatchPicker = ({ selectedSem, onSelectSem, selectedBatches, onToggleBatch, info }) => (
+    <>
+        <div>
+            <label className="block text-xs font-bold text-gray-500 mb-3 ml-1 uppercase flex items-center gap-2"><GraduationCap size={16}/> Semester</label>
+            <div className="flex flex-wrap gap-2">{SEMESTERS.map(sem => (<button key={sem} type="button" onClick={() => onSelectSem(sem)} className={`px-4 py-2 rounded-xl text-sm font-bold border-2 transition-all duration-200 ${selectedSem === sem ? 'bg-slate-800 text-white border-slate-800 shadow-lg transform scale-105' : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300 hover:bg-gray-50'}`}>Sem {sem}</button>))}</div>
+        </div>
+        {selectedSem && (
+            <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2">
+                <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase flex items-center gap-2"><LayoutGrid size={16}/> Batches</label>
+                <div className="border border-gray-200 rounded-2xl overflow-hidden bg-white shadow-sm">
+                    <div className="bg-gray-50 px-4 py-3 border-b border-gray-200 flex justify-between items-center"><span className="font-bold text-gray-800 text-sm">Semester {selectedSem} Configuration</span>{info.loading && <Loader2 className="animate-spin text-blue-500" size={16} />}</div>
+                    <div className="p-4">
+                        {info.loading ? <div className="text-center py-6 text-gray-400 text-sm">Fetching batches...</div> : info.error ? (
+                            <div className="text-center py-4 text-red-400 text-sm flex items-center justify-center gap-3"><ServerCrash size={16} /> {info.error} <button type="button" onClick={info.retry} className="underline text-blue-600 font-bold">Retry</button></div>
+                        ) : info.batches.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">{info.batches.map(batch => (<button key={batch} type="button" onClick={() => onToggleBatch(batch)} className={`px-2.5 py-1 text-xs rounded-md border font-medium transition-all ${selectedBatches.includes(batch) ? 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm' : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'}`}>{batch}</button>))}</div>
+                        ) : <div className="text-center text-sm text-gray-400 italic">No batches available for this semester.</div>}
+                    </div>
+                </div>
+            </div>
+        )}
+    </>
+);
+
+const toggleIn = (list, value) => (list.includes(value) ? list.filter(v => v !== value) : [...list, value]);
+
+// Assigns an existing faculty member (by ID) to batches of one semester in this sector.
+const AddFacultyForm = ({ animate, onCancel, onFacultyAdded }) => {
+    const { logout } = useAuth();
+    const [facultyid, setFacultyid] = useState("");
+    const [selectedSem, setSelectedSem] = useState(null);
+    const [selectedBatches, setSelectedBatches] = useState([]);
+    const [submitting, setSubmitting] = useState(false);
+    const [successData, setSuccessData] = useState(null);
+    const info = useSemesterBatches(selectedSem);
+
+    const handleSelectSem = (sem) => { if (sem !== selectedSem) { setSelectedSem(sem); setSelectedBatches([]); } };
+
+    const resetForm = () => { setFacultyid(""); setSelectedSem(null); setSelectedBatches([]); };
 
     const handleSubmit = async (e) => {
         e.preventDefault();
+        if (!facultyid.trim()) { onFacultyAdded(false, 'Enter the faculty ID.'); return; }
+        if (!selectedSem) { onFacultyAdded(false, 'Select a semester.'); return; }
+        const batches = selectedBatches.filter(b => info.batches.includes(b));
+        if (batches.length === 0) { onFacultyAdded(false, 'Select at least one batch.'); return; }
         setSubmitting(true);
 
-        const subjects_assigned = [];
-        const batches_assigned = [];
-        
-        // Loop through assignments to construct payloads
-        Object.keys(assignments).forEach(sem => {
-            if (!selectedSems.includes(sem)) return; // Security check
-            const courses = assignments[sem];
-            Object.keys(courses).forEach(course => {
-                const batches = courses[course];
-                batches.forEach(batch => {
-                    // Correct Format: "VI,SN1:CSM601"
-                    subjects_assigned.push(`${sem},${batch}:${course}`);
-                    // Correct Format: "VI:SN1"
-                    batches_assigned.push(`${sem}:${batch}`);
-                });
-            });
-        });
-
-        const payload = { ...basicInfo, sem: selectedSems, subjects_assigned, batches_assigned };
-
         try {
-            const res = await fetch(`${API_BASE_URL}/api/admin/add-faculty`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), credentials: "include" });
-            
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            const result = await res.json();
-            
-            if (!res.ok) throw new Error(result.message || "Failed to add faculty");
-            
-            // Set data for the specific Success Modal
+            const result = await sectorAdminApi.addFaculty({ facultyid: facultyid.trim().toUpperCase(), sem: selectedSem, batches });
             setSuccessData(result);
-            
-        } catch (err) { 
-            onFacultyAdded(false, err.message); 
-        } finally { 
-            setSubmitting(false); 
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            onFacultyAdded(false, err.message);
+        } finally {
+            setSubmitting(false);
         }
     };
 
     if(successData) {
-        return <FacultyOnboardModal 
+        return <FacultyAssignedModal 
             isOpen={true} 
             data={successData} 
             onClose={() => {
+                const message = successData.message || 'Faculty assigned successfully.';
                 setSuccessData(null); 
-                resetForm(); // Reset form state
-                onFacultyAdded(true, 'Faculty added! Ready for next entry.'); 
+                resetForm();
+                onFacultyAdded(true, message); 
             }} 
         />;
     }
@@ -572,224 +542,69 @@ const AddFacultyForm = ({ animate, onCancel, onFacultyAdded }) => {
     return (
         <div className={`bg-white rounded-3xl p-6 lg:p-8 shadow-xl border border-gray-100 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
             <div className="flex justify-between items-center mb-8 border-b border-gray-100 pb-6">
-                <div><h3 className="text-2xl font-bold text-gray-800 tracking-tight">Onboard Faculty</h3><p className="text-gray-500 text-sm mt-1">Configure academic details and course load.</p></div>
+                <div><h3 className="text-2xl font-bold text-gray-800 tracking-tight">Assign Faculty</h3><p className="text-gray-500 text-sm mt-1">Assign an existing faculty member to batches in your sector.</p></div>
                 <button onClick={onCancel} className="p-2 bg-gray-50 rounded-full hover:bg-gray-100 transition-colors"><XCircle size={24} className="text-gray-400 hover:text-gray-600"/></button>
             </div>
             <form onSubmit={handleSubmit} className="space-y-8">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                    <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Full Name</label><input type="text" name="name" value={basicInfo.name} onChange={handleInfoChange} required className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
-                    <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Faculty ID</label><input type="text" name="facultyid" value={basicInfo.facultyid} onChange={handleInfoChange} required className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
-                    <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Email Address</label><input type="email" name="email" value={basicInfo.email} onChange={handleInfoChange} required className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
-                    <div>
-                        <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Designation</label>
-                        <div className="relative">
-                             <Briefcase size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-                            <input 
-                                list="designation-options" 
-                                name="designation"
-                                value={basicInfo.designation} 
-                                onChange={handleInfoChange}
-                                placeholder="Select or type designation..." 
-                                className="w-full p-3 pl-10 bg-gray-50 border border-gray-200 text-gray-900 text-sm rounded-xl focus:ring-4 focus:ring-blue-100 focus:border-blue-400 block outline-none font-medium"
-                            />
-                            <datalist id="designation-options">
-                                {DESIGNATIONS.map(d => <option key={d} value={d} />)}
-                            </datalist>
-                        </div>
-                    </div>
+                    <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Faculty ID</label><input type="text" name="facultyid" value={facultyid} onChange={e => setFacultyid(e.target.value)} required className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
                 </div>
-                <div>
-                    <label className="block text-xs font-bold text-gray-500 mb-3 ml-1 uppercase flex items-center gap-2"><GraduationCap size={16}/> Active Semesters</label>
-                    <div className="flex flex-wrap gap-2">{SEMESTERS.map(sem => (<button key={sem} type="button" onClick={() => toggleSemester(sem)} className={`px-4 py-2 rounded-xl text-sm font-bold border-2 transition-all duration-200 ${selectedSems.includes(sem) ? 'bg-slate-800 text-white border-slate-800 shadow-lg transform scale-105' : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300 hover:bg-gray-50'}`}>Sem {sem}</button>))}</div>
-                </div>
-                {selectedSems.length > 0 && (
-                    <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2">
-                        <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase flex items-center gap-2"><BookOpen size={16}/> Course & Batch Mapping</label>
-                        <div className="grid grid-cols-1 gap-4">
-                            {selectedSems.map(sem => {
-                                const data = semData[sem];
-                                const isLoading = loadingSems[sem];
-                                return (
-                                    <div key={sem} className="border border-gray-200 rounded-2xl overflow-hidden bg-white shadow-sm">
-                                        <div className="bg-gray-50 px-4 py-3 border-b border-gray-200 flex justify-between items-center"><span className="font-bold text-gray-800 text-sm">Semester {sem} Configuration</span>{isLoading && <Loader2 className="animate-spin text-blue-500" size={16} />}</div>
-                                        <div className="p-4">
-                                            {isLoading ? <div className="text-center py-6 text-gray-400 text-sm">Fetching courses...</div> : data ? (
-                                                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-6">
-                                                    {data.courses && data.courses.length > 0 ? data.courses.map(course => {
-                                                        const selectedBatches = assignments[sem]?.[course] || [];
-                                                        const isCourseActive = selectedBatches.length > 0;
-                                                        return (
-                                                            <div key={course} className="flex flex-col gap-2">
-                                                                <div className="flex items-center gap-2 mb-1"><div className={`w-2 h-2 rounded-full ${isCourseActive ? 'bg-blue-500' : 'bg-gray-300'}`}></div><span className={`text-sm font-bold ${isCourseActive ? 'text-gray-900' : 'text-gray-500'}`}>{course}</span></div>
-                                                                <div className="flex flex-wrap gap-1.5 pl-4">{data.batches && data.batches.length > 0 ? data.batches.map(batch => (<button key={batch} type="button" onClick={() => toggleBatchForCourse(sem, course, batch)} className={`px-2.5 py-1 text-xs rounded-md border font-medium transition-all ${selectedBatches.includes(batch) ? 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm' : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'}`}>{batch}</button>)) : <span className="text-xs text-red-400 italic">No batches found</span>}</div>
-                                                            </div>
-                                                        );
-                                                    }) : <div className="col-span-full text-center text-sm text-gray-400 italic">No courses available for this semester.</div>}
-                                                </div>
-                                            ) : <div className="text-center py-4 text-red-400 text-sm flex items-center justify-center gap-2"><ServerCrash size={16} /> Failed to load data</div>}
-                                        </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
-                    </div>
-                )}
+                <SemesterBatchPicker selectedSem={selectedSem} onSelectSem={handleSelectSem} selectedBatches={selectedBatches} onToggleBatch={(b) => setSelectedBatches(prev => toggleIn(prev, b))} info={info} />
                 <div className="flex justify-end pt-6 border-t border-gray-100">
-                    <button type="submit" disabled={submitting} className="bg-slate-900 hover:bg-black text-white font-bold py-3 px-8 rounded-xl shadow-lg flex items-center gap-2 disabled:opacity-50 transition-all transform active:scale-95">{submitting ? <Loader2 className="animate-spin" size={18} /> : <><Check size={18} /> Add Faculty</>}</button>
+                    <button type="submit" disabled={submitting} className="bg-slate-900 hover:bg-black text-white font-bold py-3 px-8 rounded-xl shadow-lg flex items-center gap-2 disabled:opacity-50 transition-all transform active:scale-95">{submitting ? <Loader2 className="animate-spin" size={18} /> : <><Check size={18} /> Assign Faculty</>}</button>
                 </div>
             </form>
         </div>
     );
 };
 
-// --- 3. MODIFY FACULTY PANEL (UPDATED) ---
+// --- 3. MODIFY FACULTY PANEL ---
+// The backend updates one semester's batch assignment at a time; name, email and designation are read-only.
 const ModifyFacultyPanel = ({ animate, preloadedFaculty, onCancel, onFacultyUpdated }) => {
-    const { logout } = useAuth(); // Connect Auth
-    const [editData, setEditData] = useState({ name: "", facultyid: "", email: "", designation: "" });
-    const [selectedSems, setSelectedSems] = useState([]);
-    const [semData, setSemData] = useState({});
-    const [loadingSems, setLoadingSems] = useState({});
-    const [assignments, setAssignments] = useState({});
+    const { logout } = useAuth();
+    const faculty = preloadedFaculty;
+    const assigned = useMemo(() => (faculty?.batches && typeof faculty.batches === 'object' ? faculty.batches : {}), [faculty]);
+    const firstSem = SEMESTERS.find(s => Array.isArray(assigned[s]) && assigned[s].length) || null;
+    const [selectedSem, setSelectedSem] = useState(firstSem);
+    const [selectedBatches, setSelectedBatches] = useState(firstSem ? [...assigned[firstSem]] : []);
     const [isSubmitting, setIsSubmitting] = useState(false);
+    const [formError, setFormError] = useState('');
+    const info = useSemesterBatches(selectedSem);
 
-    useEffect(() => {
-        if (!preloadedFaculty) return;
-        setEditData({
-            name: preloadedFaculty.name || "",
-            facultyid: preloadedFaculty.facultyid || "",
-            email: preloadedFaculty.email || "",
-            designation: preloadedFaculty.designation || ""
-        });
-
-        // RECONSTRUCT ASSIGNMENTS from "VI,SN1:CSM601"
-        const initialAssignments = {};
-        if (preloadedFaculty.subjects_assigned) {
-            preloadedFaculty.subjects_assigned.forEach(entry => {
-                const parts = entry.split(':');
-                if(parts.length === 2) {
-                    const [left, course] = parts;
-                    const subParts = left.split(',');
-                    if(subParts.length === 2) {
-                        const [sem, batch] = subParts;
-                        if (!initialAssignments[sem]) initialAssignments[sem] = {};
-                        if (!initialAssignments[sem][course]) initialAssignments[sem][course] = [];
-                        if (!initialAssignments[sem][course].includes(batch)) {
-                            initialAssignments[sem][course].push(batch);
-                        }
-                    }
-                }
-            });
-        }
-        setAssignments(initialAssignments);
-
-        if (preloadedFaculty.sem) {
-            setSelectedSems(preloadedFaculty.sem);
-            preloadedFaculty.sem.forEach(sem => fetchSemesterData(sem));
-        }
-    }, [preloadedFaculty]);
-
-    const fetchSemesterData = async (sem) => {
-        setLoadingSems(prev => ({ ...prev, [sem]: true }));
-        try {
-            const res = await fetch(`${API_BASE_URL}/api/get-sem-info/${sem}`, { credentials: "include" });
-            
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            
-            const json = await res.json();
-            if (json.success) {
-                setSemData(prev => ({ ...prev, [sem]: json.data }));
-            }
-        } catch (err) {
-            console.error(`Failed to fetch info for Sem ${sem}`, err);
-        } finally {
-            setLoadingSems(prev => ({ ...prev, [sem]: false }));
-        }
-    };
-
-    const toggleSemester = (sem) => {
-        if (selectedSems.includes(sem)) {
-            setSelectedSems(prev => prev.filter(s => s !== sem));
-            setAssignments(prev => {
-                const next = { ...prev };
-                delete next[sem];
-                return next;
-            });
-        } else {
-            setSelectedSems(prev => [...prev, sem]);
-            if (!semData[sem]) fetchSemesterData(sem);
-        }
-    };
-
-    const toggleBatchForCourse = (sem, course, batch) => {
-        setAssignments(prev => {
-            const semAssignments = prev[sem] || {};
-            const courseBatches = semAssignments[course] || [];
-            let newCourseBatches = courseBatches.includes(batch) ? courseBatches.filter(b => b !== batch) : [...courseBatches, batch];
-            
-            if (newCourseBatches.length === 0) {
-                const newSemAssignments = { ...semAssignments };
-                delete newSemAssignments[course];
-                return { ...prev, [sem]: newSemAssignments };
-            }
-            return { ...prev, [sem]: { ...semAssignments, [course]: newCourseBatches } };
-        });
+    const handleSelectSem = (sem) => {
+        if (sem === selectedSem) return;
+        setSelectedSem(sem); setFormError('');
+        setSelectedBatches(Array.isArray(assigned[sem]) ? [...assigned[sem]] : []);
     };
 
     const handleUpdate = async (e) => {
-        e.preventDefault(); 
-        setIsSubmitting(true);
-        
-        const subjects_assigned = [];
-        const batches_assigned = [];
-        
-        Object.keys(assignments).forEach(sem => {
-            if(!selectedSems.includes(sem)) return; // Consistency check
-            const courses = assignments[sem];
-            Object.keys(courses).forEach(course => {
-                const batches = courses[course];
-                batches.forEach(batch => {
-                    subjects_assigned.push(`${sem},${batch}:${course}`);
-                    batches_assigned.push(`${sem}:${batch}`);
-                });
-            });
-        });
-
-        const payload = {
-            facultyid: editData.facultyid,
-            name: editData.name,
-            email: editData.email,
-            designation: editData.designation,
-            sem: selectedSems,
-            subjects_assigned,
-            batches_assigned
-        };
+        e.preventDefault();
+        if (!selectedSem) { setFormError('Select a semester.'); return; }
+        const batches = selectedBatches.filter(b => info.batches.includes(b));
+        const current = Array.isArray(assigned[selectedSem]) ? assigned[selectedSem] : [];
+        if (batches.length === current.length && batches.every(b => current.includes(b))) { setFormError('Change the batches to save an update.'); return; }
+        setIsSubmitting(true); setFormError('');
 
         try {
-            const response = await fetch(`${API_BASE_URL}/api/admin/update-faculty`, { 
-                method: 'PUT', 
-                headers: { 'Content-Type': 'application/json' }, 
-                body: JSON.stringify(payload), 
-                credentials: "include" 
-            });
-            
-            if (response.status === 401 || response.status === 403) { logout(); return; }
-            
-            if (!response.ok) throw new Error('Update failed');
-            onFacultyUpdated(true, 'Faculty profile updated successfully!'); 
+            const result = await sectorAdminApi.updateFaculty({ facultyid: faculty.facultyid, sem: selectedSem, batches });
+            onFacultyUpdated(true, result.message || 'Faculty batches updated successfully'); 
             onCancel();
         } catch (error) { 
+            if (error.status === 401) { logout(); return; }
             onFacultyUpdated(false, error.message || 'Failed to update faculty.'); 
         } finally { 
             setIsSubmitting(false); 
         }
     };
 
-    if (!editData.facultyid) return null;
+    if (!faculty?.facultyid) return null;
+
+    const readOnlyClass = "w-full p-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold text-gray-500 outline-none cursor-not-allowed";
 
     return (
         <div className={`bg-white rounded-3xl p-6 lg:p-8 shadow-2xl border border-gray-100 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
             <div className="flex justify-between items-center mb-8 border-b border-gray-100 pb-6">
-                <h3 className="text-2xl font-bold text-gray-900 tracking-tight">Edit Faculty Profile</h3>
+                <h3 className="text-2xl font-bold text-gray-900 tracking-tight">Edit Faculty Assignments</h3>
                 <button onClick={onCancel} className="p-2 bg-gray-50 rounded-full hover:bg-gray-100 transition-colors"><XCircle size={24} className="text-gray-400 hover:text-gray-600"/></button>
             </div>
             
@@ -797,13 +612,13 @@ const ModifyFacultyPanel = ({ animate, preloadedFaculty, onCancel, onFacultyUpda
                 <div className="lg:col-span-1">
                     <div className="bg-gray-50 p-6 rounded-3xl border border-gray-200 text-center sticky top-6">
                         <img className="w-24 h-24 rounded-full object-cover border-4 border-white shadow-lg mx-auto bg-gray-200" 
-                             src={`https://ui-avatars.com/api/?name=${editData.name.replace(/ /g, '+')}&background=F3F4F6&color=111827&size=128&font-size=0.4`} 
-                             alt={editData.name}/>
-                        <h2 className="text-lg font-bold text-gray-900 mt-4">{editData.name}</h2>
-                        <p className="font-bold text-gray-400 text-sm mb-6">{editData.facultyid}</p>
+                             src={`https://ui-avatars.com/api/?name=${(faculty.name || '').replace(/ /g, '+')}&background=F3F4F6&color=111827&size=128&font-size=0.4`} 
+                             alt={faculty.name}/>
+                        <h2 className="text-lg font-bold text-gray-900 mt-4">{faculty.name}</h2>
+                        <p className="font-bold text-gray-400 text-sm mb-6">{faculty.facultyid}</p>
                         <div className="space-y-3 text-left bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
-                            <div className="flex justify-between text-xs"><span className="text-gray-400 font-bold uppercase">Designation</span><span className="font-bold text-gray-800 text-right">{editData.designation}</span></div>
-                            <div className="flex justify-between text-xs"><span className="text-gray-400 font-bold uppercase">Email</span><span className="font-bold text-gray-800 truncate ml-2">{editData.email}</span></div>
+                            <div className="flex justify-between text-xs"><span className="text-gray-400 font-bold uppercase">Designation</span><span className="font-bold text-gray-800 text-right">{faculty.designation || '—'}</span></div>
+                            <div className="flex justify-between text-xs"><span className="text-gray-400 font-bold uppercase">Email</span><span className="font-bold text-gray-800 truncate ml-2">{faculty.email}</span></div>
                         </div>
                     </div>
                 </div>
@@ -811,74 +626,17 @@ const ModifyFacultyPanel = ({ animate, preloadedFaculty, onCancel, onFacultyUpda
                 <div className="lg:col-span-3">
                     <form onSubmit={handleUpdate} className="space-y-6">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Full Name</label><input type="text" value={editData.name} onChange={e => setEditData({...editData, name: e.target.value})} className="w-full p-3 bg-white border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
-                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Email</label><input type="email" value={editData.email} onChange={e => setEditData({...editData, email: e.target.value})} className="w-full p-3 bg-white border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
-                            <div className="md:col-span-2">
-                                <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Designation</label>
-                                <div className="relative">
-                                    <Briefcase size={18} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
-                                    <input 
-                                        list="designation-options-edit" 
-                                        value={editData.designation} 
-                                        onChange={e => setEditData({...editData, designation: e.target.value})}
-                                        placeholder="Select or type designation..." 
-                                        className="w-full p-3 pl-10 bg-gray-50 border border-gray-200 text-gray-900 text-sm rounded-xl focus:ring-4 focus:ring-blue-100 focus:border-blue-400 block outline-none font-medium"
-                                    />
-                                    <datalist id="designation-options-edit">
-                                        {DESIGNATIONS.map(d => <option key={d} value={d} />)}
-                                    </datalist>
-                                </div>
-                            </div>
-                        </div>
-                        
-                        <div>
-                            <label className="block text-xs font-bold text-gray-500 mb-3 ml-1 uppercase flex items-center gap-2"><GraduationCap size={16}/> Active Semesters</label>
-                            <div className="flex flex-wrap gap-2">
-                                {SEMESTERS.map(sem => (
-                                    <button key={sem} type="button" onClick={() => toggleSemester(sem)} 
-                                        className={`px-4 py-2 rounded-xl text-sm font-bold border-2 transition-all duration-200 ${selectedSems.includes(sem) ? 'bg-slate-800 text-white border-slate-800 shadow-lg transform scale-105' : 'bg-white text-gray-500 border-gray-200 hover:border-gray-300 hover:bg-gray-50'}`}>
-                                        Sem {sem}
-                                    </button>
-                                ))}
-                            </div>
+                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Full Name</label><input type="text" value={faculty.name || ''} readOnly className={readOnlyClass} /></div>
+                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Email</label><input type="text" value={faculty.email || ''} readOnly className={readOnlyClass} /></div>
+                            <div className="md:col-span-2"><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Designation</label><input type="text" value={faculty.designation || ''} readOnly className={readOnlyClass} /></div>
                         </div>
 
-                        {selectedSems.length > 0 && (
-                            <div className="space-y-4 animate-in fade-in slide-in-from-bottom-2">
-                                <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase flex items-center gap-2"><BookOpen size={16}/> Course & Batch Mapping</label>
-                                <div className="grid grid-cols-1 gap-4">
-                                    {selectedSems.map(sem => {
-                                        const data = semData[sem];
-                                        const isLoading = loadingSems[sem];
-                                        return (
-                                            <div key={sem} className="border border-gray-200 rounded-2xl overflow-hidden bg-white shadow-sm">
-                                                <div className="bg-gray-50 px-4 py-3 border-b border-gray-200 flex justify-between items-center"><span className="font-bold text-gray-800 text-sm">Semester {sem} Configuration</span>{isLoading && <Loader2 className="animate-spin text-blue-500" size={16} />}</div>
-                                                <div className="p-4">
-                                                    {isLoading ? <div className="text-center py-6 text-gray-400 text-sm">Fetching courses...</div> : data ? (
-                                                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-x-8 gap-y-6">
-                                                            {data.courses && data.courses.length > 0 ? data.courses.map(course => {
-                                                                const selectedBatches = assignments[sem]?.[course] || [];
-                                                                const isCourseActive = selectedBatches.length > 0;
-                                                                return (
-                                                                    <div key={course} className="flex flex-col gap-2">
-                                                                        <div className="flex items-center gap-2 mb-1"><div className={`w-2 h-2 rounded-full ${isCourseActive ? 'bg-blue-500' : 'bg-gray-300'}`}></div><span className={`text-sm font-bold ${isCourseActive ? 'text-gray-900' : 'text-gray-500'}`}>{course}</span></div>
-                                                                        <div className="flex flex-wrap gap-1.5 pl-4">{data.batches && data.batches.length > 0 ? data.batches.map(batch => (<button key={batch} type="button" onClick={() => toggleBatchForCourse(sem, course, batch)} className={`px-2.5 py-1 text-xs rounded-md border font-medium transition-all ${selectedBatches.includes(batch) ? 'bg-blue-50 border-blue-200 text-blue-700 shadow-sm' : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'}`}>{batch}</button>)) : <span className="text-xs text-red-400 italic">No batches found</span>}</div>
-                                                                    </div>
-                                                                );
-                                                            }) : <div className="col-span-full text-center text-sm text-gray-400 italic">No courses available for this semester.</div>}
-                                                        </div>
-                                                    ) : <div className="text-center py-4 text-red-400 text-sm flex items-center justify-center gap-2"><ServerCrash size={16} /> Failed to load data</div>}
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            </div>
-                        )}
+                        <SemesterBatchPicker selectedSem={selectedSem} onSelectSem={handleSelectSem} selectedBatches={selectedBatches} onToggleBatch={(b) => { setSelectedBatches(prev => toggleIn(prev, b)); setFormError(''); }} info={info} />
+                        {formError && <div className="text-xs text-red-600 font-bold">{formError}</div>}
 
                         <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
                             <button type="button" onClick={onCancel} disabled={isSubmitting} className="px-6 py-2.5 bg-white border border-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-50 transition-colors">Cancel</button>
-                            <button type="submit" disabled={isSubmitting} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-lg flex items-center gap-2 transition-all disabled:opacity-70">
+                            <button type="submit" disabled={isSubmitting || !selectedSem || info.loading || !!info.error} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-lg flex items-center gap-2 transition-all disabled:opacity-70">
                                 {isSubmitting ? <Loader2 className="animate-spin" size={18} /> : <><Save size={18} /> Save Changes</>}
                             </button>
                         </div>
@@ -907,18 +665,12 @@ const ManageFacultyPage = () => {
 
         setIsLoading(true); setError(null); setFacultyList([]); 
         try {
-            const url = `${API_BASE_URL}/api/admin/view-faculty`;
-            const response = await fetch(url, { method: "GET", credentials: "include" });
-            
-            if (response.status === 401 || response.status === 403) {
-                logout(); return;
-            }
-
-            if (!response.ok) throw new Error("Failed to fetch faculty directory");
-            
-            const data = await response.json();
-            setFacultyList(Array.isArray(data) ? data : []);
-        } catch (err) { setError(err); setFacultyList([]); } finally { setIsLoading(false); }
+            const data = await sectorAdminApi.getFaculty();
+            setFacultyList(Array.isArray(data.faculty) ? data.faculty : []);
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            setError(err); setFacultyList([]);
+        } finally { setIsLoading(false); }
     }, [user, navigate, logout]);
 
     useEffect(() => { 
@@ -932,16 +684,16 @@ const ManageFacultyPage = () => {
     const refresh = (success, message) => { showToast(success?'success':'error', message); if(success) fetchFaculty(); };
     const handleAction = (tabId, data = null) => { setPreloadedFaculty(data); setActiveTab(tabId); };
     
+    // Sector-level removal: only the faculty ID is sent; the backend decides which assignments are removed.
     const handleFacultyDelete = async (facultyData) => {
         try {
-            const res = await fetch(`${API_BASE_URL}/api/admin/delete-faculty`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ facultyid: facultyData.facultyid }), credentials: "include" });
-            
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            
-            const result = await res.json();
-            if (!res.ok) throw new Error(result.message || 'Delete failed');
-            refresh(true, result.message || 'Faculty deleted successfully');
-        } catch (e) { throw e; }
+            const result = await sectorAdminApi.deleteFaculty({ facultyid: facultyData.facultyid });
+            refresh(true, result.message || 'Faculty removed from sector');
+        } catch (e) {
+            if (e.status === 401) { logout(); return; }
+            showToast('error', e.message);
+            throw e;
+        }
     };
 
     const handlePasswordReset = async (facultyData) => {
@@ -962,7 +714,7 @@ const ManageFacultyPage = () => {
         } catch (err) { showToast('error', err.message); throw err; }
     };
     
-    const tabs = [{ id: 'view', label: 'Directory', icon: Users }, { id: 'add', label: 'Onboard Faculty', icon: UserPlus }, { id: 'find', label: 'Find & Modify', icon: Search }];
+    const tabs = [{ id: 'view', label: 'Directory', icon: Users }, { id: 'add', label: 'Assign Faculty', icon: UserPlus }, { id: 'find', label: 'Find & Modify', icon: Search }];
 
     return (
         <div className="min-h-screen font-sans bg-[#F3F4F6] pb-10">

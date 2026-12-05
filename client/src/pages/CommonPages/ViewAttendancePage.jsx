@@ -7,8 +7,9 @@ import {
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext';
 import Loader from '../../components/Loader'; // IMPORTED LOADER
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { ROLES } from '../../utils/roleDashboard';
 
-const backendUrl = import.meta.env.VITE_BASE_URL;
 const SEMESTERS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
 
 // --- Helper Components ---
@@ -93,7 +94,13 @@ const ViewAttendance = () => {
     const [allStudents, setAllStudents] = useState([]);
     const [loading, setLoading] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
-    const [selectedSemester, setSelectedSemester] = useState('VI'); 
+    const [selectedSemester, setSelectedSemester] = useState('');
+    const [selectedSector, setSelectedSector] = useState(''); // Faculty only
+    const [loadError, setLoadError] = useState('');
+    // Sector Admin: Semester -> students. Faculty: Semester -> Sector (from GET /api/accessible-sectors) -> students.
+    const isSectorAdmin = user?.role === ROLES.SECTOR_ADMIN;
+    const [accessible, setAccessible] = useState({ data: {}, loading: !isSectorAdmin, error: '' });
+    const availableSectors = Array.isArray(accessible.data[selectedSemester]) ? accessible.data[selectedSemester] : [];
     const [selectedBatch, setSelectedBatch] = useState('All');
     const [currentPage, setCurrentPage] = useState(1);
     const [animate, setAnimate] = useState(false);
@@ -107,36 +114,65 @@ const ViewAttendance = () => {
         return () => clearTimeout(timer);
     }, []);
 
-    // Fetch Data on Sem Change
+    // Faculty: accessible sectors per semester, loaded once.
+    useEffect(() => {
+        if (!user || isSectorAdmin) return undefined;
+        let cancelled = false;
+        sectorAdminApi.getAccessibleSectors()
+            .then((response) => { if (!cancelled) setAccessible({ data: response.data && typeof response.data === 'object' ? response.data : {}, loading: false, error: '' }); })
+            .catch((error) => {
+                if (cancelled) return;
+                if (error.status === 401) { logout(); return; }
+                setAccessible({ data: {}, loading: false, error: error.message });
+            });
+        return () => { cancelled = true; };
+    }, [user, isSectorAdmin, logout]);
+
+    // Fetch students only once the selection is complete; a response for a superseded selection is ignored.
     useEffect(() => {
         if (!user) { navigate('/'); return; }
 
+        setAllStudents([]);
+        setLoadError('');
+        if (!selectedSemester || (!isSectorAdmin && !selectedSector)) { setLoading(false); return; }
+
+        let cancelled = false;
         const fetchData = async () => {
             setLoading(true);
-            setAllStudents([]); 
             try {
-                const apiUrl = `${backendUrl}/api/view-students/${selectedSemester}`;
-                const response = await fetch(apiUrl, { method: "GET", credentials: "include" });
-
-                if (response.status === 401 || response.status === 403) {
-                    logout();
-                    return;
-                }
-
-                if (!response.ok) throw new Error("Failed to fetch data");
-                const data = await response.json();
-                const studentList = data.AllStudents || data.students || data || [];
-                setAllStudents(studentList);
-
+                const data = isSectorAdmin
+                    ? await sectorAdminApi.getViewAttendanceStudents({ semname: selectedSemester })
+                    : await sectorAdminApi.getFacultyViewAttendanceStudents({ semname: selectedSemester, sector: selectedSector });
+                if (cancelled) return;
+                setAllStudents(Array.isArray(data.AllStudents) ? data.AllStudents : []);
             } catch (err) {
-                console.error("Fetch Error:", err);
+                if (cancelled) return;
+                if (err.status === 401) { logout(); return; }
+                setLoadError(err.message);
             } finally {
-                setLoading(false);
+                if (!cancelled) setLoading(false);
             }
         };
 
         fetchData();
-    }, [user, selectedSemester, navigate, logout]);
+        return () => { cancelled = true; };
+    }, [user, isSectorAdmin, selectedSemester, selectedSector, navigate, logout]);
+
+    const handleSemesterChange = (sem) => {
+        setSelectedSemester(sem);
+        setSelectedBatch('All');
+        setSearchTerm('');
+        setCurrentPage(1);
+        const sectors = Array.isArray(accessible.data[sem]) ? accessible.data[sem] : [];
+        setSelectedSector(!isSectorAdmin && sectors.length === 1 ? sectors[0] : ''); // a single accessible sector is selected for Faculty
+    };
+
+    const handleSectorChange = (sector) => {
+        setSelectedSector(sector);
+        setSelectedBatch('All');
+        setSearchTerm('');
+        setCurrentPage(1);
+    };
 
     // Derived Data
     const batches = useMemo(() => ['All', ...[...new Set(allStudents.map(s => s.batch))].sort()], [allStudents]);
@@ -196,6 +232,13 @@ const ViewAttendance = () => {
         return 'text-emerald-400';
     };
 
+    const emptyMessage = loadError
+        || (!selectedSemester ? 'Select a semester to view attendance.'
+            : !isSectorAdmin && accessible.error ? accessible.error
+            : !isSectorAdmin && availableSectors.length === 0 && !accessible.loading ? 'No accessible sectors available for this semester.'
+            : !isSectorAdmin && !selectedSector ? 'Select a sector to view attendance.'
+            : `No students found for Semester ${selectedSemester}`);
+
     // --- LOADING CHECK ---
     if (loading) {
         return <Loader />;
@@ -226,7 +269,7 @@ const ViewAttendance = () => {
 
                 {/* FILTERS */}
                 <div className={`bg-white/5 backdrop-blur-xl rounded-2xl border border-white/10 p-4 sm:p-6 mb-8 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div className={`grid grid-cols-1 gap-4 ${isSectorAdmin ? 'md:grid-cols-3' : 'md:grid-cols-2 lg:grid-cols-4'}`}>
                         
                         {/* 1. Semester Selector */}
                         <div className="relative group">
@@ -235,14 +278,34 @@ const ViewAttendance = () => {
                                 <GraduationCap className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-blue-400 z-10" />
                                 <select 
                                     value={selectedSemester} 
-                                    onChange={e => { setSelectedSemester(e.target.value); setCurrentPage(1); }} 
+                                    onChange={e => handleSemesterChange(e.target.value)} 
                                     // UPDATED: Blue border styling
                                     className="w-full pl-10 pr-4 py-2.5 bg-[#0F172A] border border-blue-500/30 rounded-xl text-white appearance-none outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 cursor-pointer font-bold transition-all shadow-sm"
                                 >
+                                    <option value="" disabled>Select Semester</option>
                                     {SEMESTERS.map(sem => <option key={sem} value={sem}>Semester {sem}</option>)}
                                 </select>
                             </div>
                         </div>
+
+                        {/* Sector (Faculty only; options come from getAccessibleSectors for the chosen semester) */}
+                        {!isSectorAdmin && (
+                            <div className="relative group">
+                                <label className="text-xs font-bold text-gray-400 uppercase mb-1 ml-1 block">Sector</label>
+                                <div className="relative">
+                                    <Filter className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-amber-400 z-10" />
+                                    <select
+                                        value={selectedSector}
+                                        onChange={e => handleSectorChange(e.target.value)}
+                                        disabled={!selectedSemester || accessible.loading || availableSectors.length === 0}
+                                        className="w-full pl-10 pr-4 py-2.5 bg-[#0F172A] border border-blue-500/30 rounded-xl text-white appearance-none outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 disabled:opacity-50"
+                                    >
+                                        <option value="" disabled>{!selectedSemester ? 'Select Semester First' : availableSectors.length ? 'Select Sector' : 'No sector available'}</option>
+                                        {availableSectors.map(sector => <option key={sector} value={sector}>{sector.toUpperCase()}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+                        )}
 
                         {/* 2. Batch Filter */}
                         <div className="relative group">
@@ -346,7 +409,7 @@ const ViewAttendance = () => {
                             }) : (
                                 <div className="p-10 text-center text-gray-400 flex flex-col items-center">
                                     <ClipboardList size={40} className="mb-2 opacity-50"/>
-                                    <p>No students found for Semester {selectedSemester}</p>
+                                    <p>{emptyMessage}</p>
                                 </div>
                             )}
                         </div>

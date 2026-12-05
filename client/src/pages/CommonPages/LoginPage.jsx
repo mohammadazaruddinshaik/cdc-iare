@@ -13,6 +13,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import IARELogo from '../../assets/logo.png';
 import AzarImg from '../../assets/azaruddin.png';
 import PadmajaImg from '../../assets/IARE10209_0.png';
+import { normalizeRole } from '../../utils/roleDashboard';
 
 const API_URL = import.meta.env.VITE_BASE_URL;
 const EncDec_SECRET_KEY = import.meta.env.VITE_ENC_KEY; 
@@ -474,7 +475,7 @@ const LoginPage = () => {
             const response = await fetch(`${API_URL}/api/auth/login`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ payload: encryptedPayload }), 
+                body: JSON.stringify({username, password}), 
                 credentials: "include"
             });
             
@@ -482,22 +483,35 @@ const LoginPage = () => {
             // --- DECRYPTION LOGIC ---
             let data = null;
             if (result.data) {
-                data = decryptData(result.data);
+                data = result.data;
             } else if (result.error) {
-                const decryptedError = decryptData(result.error);
+                const decryptedError = result.error;
                 console.log(decryptedError)
                 throw new Error(decryptedError || result.error || 'Login failed.');
             }
 
             if (response.ok && data) {
+                console.log(data)
                 setActiveField('success');
 
                 // REMOVED localStorage.setItem
                 try { sessionStorage.setItem(PENDING_LOGIN_KEY, Date.now().toString()); } catch { /* ignore */ }
-                setTimeout(() => {
+                setTimeout(async () => {
                     let targetPath = '/';
-                    switch (data.role) {
-                        case 'admin': targetPath = '/admin/dashboard'; break;
+                    let role = normalizeRole(data.role);
+                    // The login response reports every administrator as "admin"; /api/me is authoritative
+                    // and says SECTOR_ADMIN or SUPER_ADMIN. If it can't be read, don't guess a dashboard.
+                    if (role === 'admin') {
+                        try {
+                            const meResponse = await fetch(`${API_URL}/api/me`, { credentials: "include" });
+                            const meBody = await meResponse.json();
+                            const mePayload = typeof meBody.data === 'string' ? decryptData(meBody.data) : meBody.data;
+                            role = normalizeRole(mePayload?.role);
+                        } catch { role = null; }
+                    }
+                    switch (role) {
+                        case 'SECTOR_ADMIN': targetPath = '/admin/dashboard'; break;
+                        case 'SUPER_ADMIN': targetPath = '/super-admin/dashboard'; break;
                         case 'faculty': targetPath = '/faculty/dashboard'; break;
                         case 'student': targetPath = '/student/dashboard'; break;
                         case 'guest_faculty': targetPath = '/guest/dashboard'; break;
@@ -546,12 +560,12 @@ const LoginPage = () => {
                     <div className="relative z-10 w-full max-w-xl flex flex-col items-center justify-center h-full">
                         <div className="mb-8 text-center">
                             <h1 className="text-3xl xl:text-4xl font-semibold mb-2 text-white">
-    QR Attendance System
-</h1>
+                                QR Attendance System
+                            </h1>
 
-<p className="text-sm text-blue-200/80 leading-relaxed max-w-md mx-auto">
-    A centralized system for managing classroom attendance using secure, time-bound QR codes.
-</p>
+                            <p className="text-sm text-blue-200/80 leading-relaxed max-w-md mx-auto">
+                                A centralized system for managing classroom attendance using secure, time-bound QR codes.
+                            </p>
 
                         </div>
 

@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { FileImage, Download, Calendar, Info } from 'lucide-react';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext';
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { saveBlob, todayString } from '../../utils/downloadFile';
 
 
 // --- Reusable Helper Components ---
@@ -43,15 +45,13 @@ const CombinedAttendanceReportPage = () => {
     const [isLoading, setIsLoading] = useState(false);
     const [toast, setToast] = useState({ message: '', type: 'info', visible: false });
 
-    const backendUrl = import.meta.env.VITE_BASE_URL;
-
     useEffect(() => {
         if (!user) {
             navigate('/');
             return;
         }
 
-        setDate(new Date().toISOString().split("T")[0]);
+        setDate(todayString());
         setTimeout(() => setAnimate(true), 100);
     }, [user, navigate]);
 
@@ -68,48 +68,13 @@ const CombinedAttendanceReportPage = () => {
 
         setIsLoading(true);
 
-        // Construct Query Params
-        const params = new URLSearchParams();
-        params.append("date", date);
-        params.append("format", "png");
-
-        const url = `${backendUrl}/api/admin/combined-attendance-report?${params.toString()}`;
-
         try {
-            const response = await fetch(url, {
-                method: "GET",
-                credentials: "include"
-            });
-
-            if (response.status === 401 || response.status === 403) {
-                logout();
-                return;
-            }
-
-            if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                throw new Error(errorData.message || "Download failed. No records found.");
-            }
-
-            // --- BINARY DOWNLOAD LOGIC ---
-            const blob = await response.blob();
-            const blobUrl = URL.createObjectURL(blob);
-
-            const filename = `CDC-Day-Attendance-Summary-${date}.png`;
-
-            const a = document.createElement("a");
-            a.href = blobUrl;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-
-            // Cleanup
-            a.remove();
-            URL.revokeObjectURL(blobUrl);
-
+            // GET /api/admin/combined-attendance-report?date&format=png  (no semester/sector/batch/session)
+            const { blob, filename } = await sectorAdminApi.downloadCombinedAttendanceSummary({ date });
+            saveBlob(blob, filename);
             showToast("✅ Report downloaded successfully.", 'success');
         } catch (error) {
-            console.error("Download Error:", error);
+            if (error.status === 401) { logout(); return; }
             showToast(`❌ ${error.message}`, 'error');
         } finally {
             setIsLoading(false);

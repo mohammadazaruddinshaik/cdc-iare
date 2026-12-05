@@ -8,9 +8,9 @@ import {
 } from 'lucide-react';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
 
 // --- CONFIGURATION ---
-const backendUrl = import.meta.env.VITE_BASE_URL;
 
 // --- CONSTANTS ---
 const semesters = [
@@ -58,7 +58,7 @@ const StatusModal = ({ isOpen, onClose, type, title, message }) => {
     const isSuccess = type === 'success';
 
     return (
-        <div className="fixed inset-0 z-[200] bg-gray-900/80 flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={onClose}>
+        <div className="fixed inset-0 z-[200] bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={onClose}>
             <div className="bg-white rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden animate-in zoom-in-95 border border-gray-100" onClick={e => e.stopPropagation()}>
                 <div className={`${isSuccess ? 'bg-emerald-50 border-emerald-100' : 'bg-red-50 border-red-100'} p-8 text-center border-b`}>
                     <div className={`mx-auto w-16 h-16 rounded-full flex items-center justify-center mb-4 shadow-sm ${isSuccess ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'}`}>
@@ -83,7 +83,7 @@ const StatusModal = ({ isOpen, onClose, type, title, message }) => {
 };
 
 // --- CONFIRMATION MODAL ---
-const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, confirmText, isSubmitting, isConfirmDisabled = false, children, confirmButtonColor = "blue" }) => {
+const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, confirmText, isSubmitting, isConfirmDisabled = false, children, confirmButtonColor = "blue", softBackdrop = false }) => {
     if (!isOpen) return null;
     
     const getColors = () => {
@@ -94,7 +94,7 @@ const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, confirmText, isS
 
     return (
         // FIXED: Z-Index 200 to cover header, Solid Dark Background (No Blur)
-        <div className="fixed inset-0 z-[200] bg-gray-900/80 flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={onClose}>
+        <div className={`fixed inset-0 z-[200] ${softBackdrop ? 'bg-slate-900/55 backdrop-blur-sm' : 'bg-gray-900/80'} flex items-center justify-center p-4 animate-in fade-in duration-200`} onClick={onClose}>
             {/* Modal Container: Fixed Height with Scroll */}
             <div className="bg-white rounded-3xl shadow-2xl w-full max-w-5xl flex flex-col max-h-[90vh] overflow-hidden border border-gray-100 animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
                 
@@ -145,13 +145,15 @@ const useAttendanceForm = (endpoint, method, isUpdate = false) => {
     const [isPreviewOpen, setIsPreviewOpen] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [isPosted, setIsPosted] = useState(false);
+    const updateInFlight = useRef(false); // blocks double submission
+    const [markResult, setMarkResult] = useState(null); // Mark Attendance: last successful post summary
 
     const resetForm = () => {
         setFormData({ semester: '', batch: '', course: '', date: new Date().toISOString().substring(0, 10) });
         setFetchedData({ batches: [], courses: [] });
         setSemesterConfig([]);
         setStudents([]); setSelection([]); setSearchTerm(''); setMessage({ type: '', text: '' });
-        setIsPosted(false);
+        setIsPosted(false); setMarkResult(null);
         setIsConfigOpen(true);
         if(isUpdate) {
             setFetchStatus('present');
@@ -171,18 +173,16 @@ const useAttendanceForm = (endpoint, method, isUpdate = false) => {
 
         setFetchingInfo(true); 
         try {
-            const res = await fetch(`${backendUrl}/api/get-sem-config/${semValue}`, { method: "GET", credentials: "include" });
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            const data = await res.json();
-            if (data.success && data.data && data.data.config) {
-                const config = data.data.config;
-                setSemesterConfig(config);
-                setFetchedData({
-                    batches: config.map(item => ({ value: item.name, label: item.name })),
-                    courses: []
-                });
-            }
-        } catch (err) { setMessage({ type: 'error', text: "Unable to load details." }); } finally { setFetchingInfo(false); }
+            // Batches and courses come from GET /api/get-sem-info?semname=<sem>
+            const info = await sectorAdminApi.getSemesterInfo(semValue);
+            const batches = Array.isArray(info.data?.batches) ? info.data.batches : [];
+            const courses = Array.isArray(info.data?.courses) ? info.data.courses : [];
+            setSemesterConfig(batches.map(name => ({ name, availableCourses: courses })));
+            setFetchedData({ batches: batches.map(b => ({ value: b, label: b })), courses: [] });
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            setMessage({ type: 'error', text: err.message || "Unable to load details." });
+        } finally { setFetchingInfo(false); }
     };
 
     useEffect(() => {
@@ -194,22 +194,35 @@ const useAttendanceForm = (endpoint, method, isUpdate = false) => {
         } else { setFetchedData(prev => ({ ...prev, courses: [] })); }
     }, [formData.batch, semesterConfig]);
 
+    // Mark Attendance: a roster belongs to one semester/batch/course/date; drop it when the configuration changes.
+    useEffect(() => {
+        if (isUpdate) return;
+        setStudents([]); setSelection([]); setMarkResult(null);
+    }, [formData.semester, formData.batch, formData.course, formData.date, isUpdate]);
+
     const handleFetchStudents = async (e) => {
         e.preventDefault();
         setLoading(true); setMessage({ type: '', text: '' }); setStudents([]); setSelection([]); setIsPosted(false);
         try {
-            let url;
+            let data;
             if (isUpdate) {
-                const params = new URLSearchParams({ semname: formData.semester, batch: formData.batch, date: formData.date, course: formData.course, status: fetchStatus });
-                url = `${backendUrl}/api/admin/get-students-for-attendance-updation?${params.toString()}`;
+                // GET /api/admin/get-students-for-attendance-updation?semname&batch&date&course&status -> students: ["<rollno>", ...]
+                try {
+                    data = await sectorAdminApi.getStudentsForAttendanceUpdation({ semname: formData.semester, batch: formData.batch, date: formData.date, course: formData.course, status: fetchStatus });
+                } catch (err) {
+                    if (err.status === 401) { logout(); return; }
+                    if (err.message.toLowerCase().includes("already posted")) { setIsPosted(true); setMessage({ type: 'warning', text: err.message }); return; }
+                    setMessage({ type: 'error', text: err.message }); return;
+                }
             } else {
-                url = `${backendUrl}/api/students-by-batch?semname=${formData.semester}&batch=${formData.batch}`;
+                // GET /api/students-by-batch?semname&batch -> students: ["<rollno>", ...] (the backend resolves the sector)
+                try {
+                    data = await sectorAdminApi.getStudentsByBatch({ semname: formData.semester, batch: formData.batch });
+                } catch (err) {
+                    if (err.status === 401) { logout(); return; }
+                    setMessage({ type: 'error', text: err.message }); return;
+                }
             }
-
-            const res = await fetch(url, { method: "GET", credentials: "include" });
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-
-            const data = await res.json();
             
             if (data.message && data.message.toLowerCase().includes("already posted")) {
                 setIsPosted(true); setMessage({ type: 'warning', text: data.message }); return;
@@ -218,7 +231,7 @@ const useAttendanceForm = (endpoint, method, isUpdate = false) => {
                 setMessage({ type: 'error', text: data.message }); return;
             }
 
-            const sorted = (data.students || []).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+            const sorted = [...(data.students || [])].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
             setStudents(sorted);
             if(sorted.length > 0) {
                 setIsConfigOpen(false); 
@@ -231,29 +244,40 @@ const useAttendanceForm = (endpoint, method, isUpdate = false) => {
 
     const handleSubmit = async () => {
         if (isUpdate && selection.length === 0) return setMessage({type: 'error', text: 'Select students to update.'});
+        if (updateInFlight.current) return;
         setSubmitting(true);
         const payload = { semname: formData.semester, course: formData.course, batch: formData.batch, date: formData.date, status: mode, students: selection };
+        if (isUpdate) {
+            // PATCH /api/admin/handle-update-attendance { semname, course, students, batch, date, status } -> { message, updatedCount }
+            updateInFlight.current = true;
+            try {
+                const data = await sectorAdminApi.handleUpdateAttendance(payload);
+                const count = data.updatedCount ?? 0;
+                setMessage({ type: 'success', text: `${data.message} (${count} ${count === 1 ? 'student' : 'students'} updated)` });
+                setStudents([]); setSelection([]); setIsPreviewOpen(false); setTimeout(resetForm, 6000);
+            } catch (err) {
+                if (err.status === 401) { logout(); return; }
+                if (err.message.toLowerCase().includes("attendance already posted")) {
+                    setIsPosted(true); setMessage({ type: 'warning', text: err.message }); setIsPreviewOpen(false);
+                } else {
+                    setMessage({ type: 'error', text: err.message });
+                }
+            } finally { updateInFlight.current = false; setSubmitting(false); }
+            return;
+        }
+        // Mark Attendance: POST /api/attendance-session-post { semname, course, students, batch, date, status: "present" }
+        updateInFlight.current = true;
         try {
-            const res = await fetch(`${backendUrl}${endpoint}`, {
-                method: method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), credentials: "include"
-            });
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-
-            const data = await res.json();
-            
-            if (data.message && data.message.toLowerCase().includes("attendance already posted")) {
-                setIsPosted(true);
-                setMessage({ type: 'warning', text: data.message });
-                setIsPreviewOpen(false);
-                setSubmitting(false);
-                return; 
-            }
-
-            if (res.ok) {
-                setMessage({ type: 'success', text: isUpdate ? `${data.message} (${data.updatedCount} updated)` : data.message });
-                setStudents([]); setSelection([]); setIsPreviewOpen(false); setTimeout(resetForm, 3000);
-            } else { setMessage({ type: 'error', text: data.message || "Operation failed." }); }
-        } catch (err) { setMessage({ type: 'error', text: "Server error." }); } finally { setSubmitting(false); }
+            const data = await sectorAdminApi.postAttendanceSession({ semname: formData.semester, course: formData.course, students: selection, batch: formData.batch, date: formData.date });
+            setMarkResult({ message: data.message, presentCount: data.presentCount, absentCount: data.absentCount, updatedCount: data.updatedCount, course: data.course ?? formData.course, batch: data.batch ?? formData.batch, date: data.date ?? formData.date });
+            setMessage({ type: '', text: '' });
+            setStudents([]); setSelection([]); setIsPreviewOpen(false);
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            // A business failure (e.g. "Attendance already posted ...") keeps the roster and selection so nothing is lost.
+            setIsPreviewOpen(false);
+            setMessage({ type: err.data?.success === false && /already posted/i.test(err.message) ? 'warning' : 'error', text: err.message });
+        } finally { updateInFlight.current = false; setSubmitting(false); }
     };
 
     return {
@@ -261,7 +285,8 @@ const useAttendanceForm = (endpoint, method, isUpdate = false) => {
         loading, fetchingInfo, submitting, message, setMessage, mode, setMode,
         isPreviewOpen, setIsPreviewOpen, searchTerm, setSearchTerm, fetchStatus, setFetchStatus,
         handleSemesterChange, handleFetchStudents, handleSubmit, resetForm,
-        isPosted, isConfigOpen, setIsConfigOpen
+        isPosted, isConfigOpen, setIsConfigOpen, markResult
+
     };
 };
 
@@ -370,7 +395,7 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
             {/* STEP 1: CONFIGURATION (Collapsible) */}
             <div className={`transition-all duration-500 ease-in-out`}>
                 {logic.isConfigOpen ? (
-                    <div className="mb-8 bg-gray-50 rounded-3xl border border-gray-200 p-8 relative overflow-visible animate-in fade-in slide-in-from-top-4">
+                    <div className="mb-8 bg-gray-50 rounded-3xl border border-gray-200 p-6 md:p-8 relative overflow-visible animate-in fade-in slide-in-from-top-4">
                         <div className="flex justify-between items-center mb-6">
                             <div className="flex items-center gap-2 text-xs font-extrabold text-gray-400 uppercase tracking-widest"><Filter size={14}/> Step 1: Configuration</div>
                             {logic.students.length > 0 && <button onClick={() => logic.setIsConfigOpen(false)} className="text-blue-600 hover:text-blue-800 text-sm font-bold flex items-center gap-1"><ChevronUp size={16}/> Hide</button>}
@@ -388,6 +413,7 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
                         </div>
 
                         <div className={`transition-all duration-300 ${logic.formData.semester ? 'opacity-100' : 'opacity-50 grayscale pointer-events-none'}`}>
+                            {isUpdateMode && <div className="mb-4 flex items-center gap-2 text-xs font-extrabold text-gray-400 uppercase tracking-widest"><ClipboardCheck size={14}/> Attendance Details</div>}
                             <form onSubmit={logic.handleFetchStudents} className={`grid grid-cols-1 ${isUpdateMode ? 'md:grid-cols-4' : 'md:grid-cols-3'} gap-6`}>
                                 <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Batch</label><NativeSelect options={logic.fetchedData.batches} value={logic.formData.batch} onChange={(v)=>logic.setFormData(p=>({...p, batch:v}))} placeholder={logic.fetchingInfo ? "Loading..." : "Select Batch"} icon={Users} disabled={!logic.formData.semester || logic.fetchingInfo} /></div>
                                 <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Course</label><NativeSelect options={logic.fetchedData.courses} value={logic.formData.course} onChange={(v)=>logic.setFormData(p=>({...p, course:v}))} placeholder={logic.fetchingInfo ? "Loading..." : "Select Course"} icon={BookOpen} disabled={!logic.formData.semester || logic.fetchingInfo || !logic.formData.batch} /></div>
@@ -395,7 +421,7 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
                                 
                                 {isUpdateMode && (
                                     <div className="space-y-2">
-                                        <label className="text-xs font-bold text-gray-500 ml-1 uppercase">Fetch Status</label>
+                                        <label className="text-xs font-bold text-gray-500 ml-1 uppercase">Attendance Status</label>
                                         <div className="relative">
                                             <select 
                                                 value={logic.fetchStatus} 
@@ -406,8 +432,8 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
                                                 }} 
                                                 className="w-full p-3.5 pl-3 pr-10 bg-white border border-gray-200 text-gray-900 text-sm rounded-xl focus:ring-4 focus:ring-blue-100 focus:border-blue-400 block appearance-none outline-none cursor-pointer font-bold"
                                             >
-                                                <option value="present">Fetch Present</option>
-                                                <option value="absent">Fetch Absent</option>
+                                                <option value="present">Present</option>
+                                                <option value="absent">Absent</option>
                                             </select>
                                             <ChevronDown size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 pointer-events-none"/>
                                         </div>
@@ -428,7 +454,8 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
                             <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-blue-500 uppercase">Sem</span> <span className="font-bold text-gray-900">{logic.formData.semester}</span></div>
                             <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-purple-500 uppercase">Batch</span> <span className="font-bold text-gray-900">{logic.formData.batch}</span></div>
                             <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-emerald-500 uppercase">Date</span> <span className="font-bold text-gray-900">{formatDate(logic.formData.date)}</span></div>
-                            <div className="hidden lg:flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-orange-500 uppercase">Course</span> <span className="font-bold text-gray-900 truncate max-w-[200px]">{logic.formData.course}</span></div>
+                            <div className={`${isUpdateMode ? 'flex' : 'hidden lg:flex'} items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm`}><span className="text-xs font-bold text-orange-500 uppercase">Course</span> <span className="font-bold text-gray-900 truncate max-w-[200px]">{logic.formData.course}</span></div>
+                            {isUpdateMode && (<div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-teal-500 uppercase">Status</span> <span className="font-bold text-gray-900">{logic.fetchStatus === 'present' ? 'Present' : 'Absent'}</span></div>)}
                         </div>
                         <button onClick={() => logic.setIsConfigOpen(true)} className="flex items-center gap-2 px-4 py-2 bg-white text-blue-600 hover:text-blue-800 font-bold text-xs uppercase tracking-wider rounded-xl border border-blue-200 hover:border-blue-300 shadow-sm transition-all">
                             <Pencil size={14}/> Change
@@ -437,12 +464,42 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
                 )}
             </div>
 
-            {logic.message.text && !logic.isPreviewOpen && (<div className={`mt-6 p-4 rounded-xl text-sm font-semibold flex items-center gap-3 animate-in fade-in slide-in-from-top-4 shadow-sm border ${getMessageStyle(logic.message.type)}`}><div className={`p-1.5 rounded-full ${logic.message.type==='success'?'bg-emerald-200':logic.message.type==='warning'?'bg-amber-200':logic.message.type==='error'?'bg-red-200':'bg-blue-200'}`}>{logic.message.type==='success'?<Check size={14} className="text-emerald-800"/>:logic.message.type==='warning'?<AlertTriangle size={14} className="text-amber-800"/>:<AlertCircle size={14} className={logic.message.type==='error'?'text-red-800':'text-blue-800'}/>}</div>{logic.message.text}</div>)}
+            {!isUpdateMode && logic.markResult && (
+                <div className="mt-6 rounded-3xl border border-emerald-100 bg-emerald-50/50 p-6 md:p-8 animate-in fade-in slide-in-from-bottom-4">
+                    <div className="flex items-start gap-4">
+                        <div className="p-3 rounded-full bg-emerald-100 text-emerald-600 flex-shrink-0"><Check size={26} strokeWidth={3} /></div>
+                        <div className="min-w-0">
+                            <h4 className="text-xl font-bold text-emerald-900">Attendance Submitted</h4>
+                            <p className="mt-1 text-sm font-medium text-emerald-800 break-words">{logic.markResult.message}</p>
+                        </div>
+                    </div>
+                    <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        {[['Present', logic.markResult.presentCount, 'text-emerald-700'], ['Absent', logic.markResult.absentCount, 'text-red-600'], ['Updated', logic.markResult.updatedCount, 'text-blue-700']].map(([label, value, tone]) => (
+                            <div key={label} className="rounded-2xl border border-white bg-white p-5 shadow-sm">
+                                <p className="text-[10px] font-extrabold uppercase tracking-widest text-gray-400">{label}</p>
+                                <p className={`mt-1 text-3xl font-black ${tone}`}>{value ?? '—'}</p>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="mt-6 flex justify-end">
+                        <button onClick={logic.resetForm} className="px-6 py-3 bg-slate-900 hover:bg-black text-white rounded-xl text-sm font-bold shadow-lg transition-all">Mark Another Batch</button>
+                    </div>
+                </div>
+            )}
+
+            {logic.message.text && !logic.isPreviewOpen && (<div className={`mt-6 ${isUpdateMode && logic.message.type === 'success' ? 'p-6 text-base' : 'p-4 text-sm'} rounded-xl font-semibold flex items-center gap-3 animate-in fade-in slide-in-from-top-4 shadow-sm border ${getMessageStyle(logic.message.type)}`}><div className={`p-1.5 rounded-full ${logic.message.type==='success'?'bg-emerald-200':logic.message.type==='warning'?'bg-amber-200':logic.message.type==='error'?'bg-red-200':'bg-blue-200'}`}>{logic.message.type==='success'?<Check size={14} className="text-emerald-800"/>:logic.message.type==='warning'?<AlertTriangle size={14} className="text-amber-800"/>:<AlertCircle size={14} className={logic.message.type==='error'?'text-red-800':'text-blue-800'}/>}</div>{logic.message.text}</div>)}
 
             {/* STEP 2: STUDENT SELECTION GRID (FULL WIDTH) - ATTACH REF HERE */}
             {logic.students.length > 0 && !logic.loading && (
                 <div ref={resultsRef} className="mt-8 animate-in fade-in slide-in-from-bottom-8 duration-500">
-                    <div className="bg-white border border-gray-200 rounded-3xl shadow-lg flex flex-col h-[700px]">
+                    <div className="mb-3 flex items-center gap-2 text-xs font-extrabold text-gray-400 uppercase tracking-widest"><Users size={14}/> Step 2: Student Selection</div>
+                    <div className="bg-white border border-gray-200 rounded-3xl shadow-lg flex flex-col h-[520px] md:h-[600px] lg:h-[700px]">
+                        {(
+                            <div className="px-5 pt-4 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-sm font-bold text-gray-800">{logic.students.length} {logic.students.length === 1 ? 'student' : 'students'} found{logic.searchTerm && <span className="text-gray-400 font-medium"> · {filteredStudents.length} match your search</span>}</span>
+                                <span className={`text-xs font-bold px-3 py-1 rounded-full border ${logic.selection.length > 0 ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-gray-100 text-gray-500 border-gray-200'}`}>{isUpdateMode ? `${logic.selection.length} of ${logic.students.length} selected` : `${logic.selection.length} selected · ${logic.students.length - logic.selection.length} remaining`}</span>
+                            </div>
+                        )}
                         {/* Toolbar */}
                         <div className="p-5 border-b border-gray-100 flex flex-col sm:flex-row gap-4 items-center bg-gray-50 rounded-t-3xl">
                             <div className="relative flex-1 w-full">
@@ -450,29 +507,13 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
                                 <input type="text" placeholder="Search Roll Number..." value={logic.searchTerm} onChange={e=>logic.setSearchTerm(e.target.value)} className="w-full pl-11 pr-4 py-3 bg-white border border-gray-200 rounded-xl text-sm font-medium focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none transition-all shadow-sm" />
                             </div>
                             
-                            {!isUpdateMode && (
-                                <div className="flex bg-white rounded-xl border border-gray-200 p-1 shadow-sm">
-                                    <button 
-                                        onClick={() => logic.setMode('present')} 
-                                        className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${logic.mode === 'present' ? 'bg-emerald-500 text-white shadow-md' : 'text-gray-500 hover:bg-gray-50'}`}
-                                    >
-                                        <Check size={14}/> Present
-                                    </button>
-                                    <button 
-                                        onClick={() => logic.setMode('absent')} 
-                                        className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${logic.mode === 'absent' ? 'bg-red-500 text-white shadow-md' : 'text-gray-500 hover:bg-gray-50'}`}
-                                    >
-                                        <UserX size={14}/> Absent
-                                    </button>
-                                </div>
-                            )}
-
                             <button onClick={toggleSelectAll} className={`px-5 py-3 text-xs font-bold rounded-xl border-2 transition-all flex items-center gap-2 ${isAllSelected ? 'bg-blue-50 text-blue-700 border-blue-200 shadow-sm' : 'bg-white text-gray-600 border-gray-100 hover:border-gray-300'}`}>
                                 {isAllSelected ? <CheckSquare size={16}/> : <CheckSquare size={16} className="opacity-40"/>}
                                 {isAllSelected ? 'Deselect All' : 'Select All'}
                             </button>
                         </div>
                         
+                        <p className="px-6 pt-3 text-xs text-gray-400 font-medium">Select All applies to the current search results.</p>
                         {/* Scrollable Grid */}
                         <div className="flex-1 overflow-y-auto p-6 custom-scrollbar bg-white">
                             <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3">
@@ -513,10 +554,10 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
                         {/* Bottom Bar */}
                         <div className="p-5 border-t border-gray-100 bg-gray-50 rounded-b-3xl flex justify-between items-center">
                             <div className="text-sm text-gray-500 font-medium pl-2">
-                                Selected: <span className="text-gray-900 font-bold">{logic.selection.length}</span> students
+                                Selected: <span className="text-gray-900 font-bold">{logic.selection.length}</span> of {logic.students.length} students
                             </div>
                             <button onClick={(e) => { e.preventDefault(); if(logic.selection.length===0 && isUpdateMode){ logic.setMessage({type:'error', text:'Select at least one student.'}); return;} logic.setIsPreviewOpen(true); }} className="bg-slate-900 hover:bg-black text-white font-bold py-3.5 px-8 rounded-xl text-sm shadow-xl shadow-slate-300 hover:-translate-y-1 transition-all flex items-center gap-2">
-                                {isUpdateMode ? 'Review Changes' : 'Review & Submit'} <ArrowRight size={16}/>
+                                {isUpdateMode ? 'Review Changes' : 'Review Attendance'} <ArrowRight size={16}/>
                             </button>
                         </div>
                     </div>
@@ -531,6 +572,7 @@ const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSel
                 confirmText={confirmButtonText} 
                 isSubmitting={logic.submitting}
                 confirmButtonColor={confirmButtonColor}
+                softBackdrop={isUpdateMode}
             >
                 {children}
             </ConfirmationModal>
@@ -670,20 +712,16 @@ const DeleteAttendanceForm = ({ animate }) => {
         if (!semValue) return;
 
         try {
-            const res = await fetch(`${backendUrl}/api/get-sem-config/${semValue}`, { method: "GET", credentials: "include" });
-            
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-
-            const data = await res.json();
-            if (data.success && data.data && data.data.config) {
-                const config = data.data.config;
-                setSemesterConfig(config);
-                setFetchedData({
-                    batches: config.map(item => ({ value: item.name, label: item.name })),
-                    courses: [] 
-                });
-            }
-        } catch (err) { setMessage({ type: 'error', text: "Unable to load semester details." }); }
+            // Batches and courses come from GET /api/get-sem-info?semname=<sem>
+            const info = await sectorAdminApi.getSemesterInfo(semValue);
+            const batches = Array.isArray(info.data?.batches) ? info.data.batches : [];
+            const courses = Array.isArray(info.data?.courses) ? info.data.courses : [];
+            setSemesterConfig(batches.map(name => ({ name, availableCourses: courses })));
+            setFetchedData({ batches: batches.map(b => ({ value: b, label: b })), courses: [] });
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            setMessage({ type: 'error', text: err.message || "Unable to load semester details." });
+        }
     };
 
     useEffect(() => {
@@ -715,31 +753,32 @@ const DeleteAttendanceForm = ({ animate }) => {
     };
 
     const confirmDelete = async () => {
+        if (loading) return; // already deleting
         setLoading(true); setMessage({ type: '', text: '' });
         try {
-            const res = await fetch(`${backendUrl}/api/admin/delete-attendance-log`, {
-                method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(formData), credentials: "include"
-            });
-            
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-
-            const data = await res.json();
+            // DELETE /api/admin/delete-attendance-log { semname, batch, date, course } -> { message, updatedCount }
+            const data = await sectorAdminApi.deleteAttendanceLog({ semname: formData.semname, batch: formData.batch, date: formData.date, course: formData.course });
             
             // --- CLOSE CONFIRM MODAL REGARDLESS OF OUTCOME ---
             setIsDeleteModalOpen(false);
 
-            if (res.ok) {
-                setStatusModal({ isOpen: true, type: 'success', title: 'Deleted!', message: data.message });
-                setTimeout(() => resetForm(), 3000);
-            } else { 
-                // --- OPEN ERROR STATUS MODAL ---
-                setStatusModal({ isOpen: true, type: 'error', title: 'Deletion Failed', message: data.message || 'Failed to delete.' });
-            }
+            const count = data.updatedCount;
+            setStatusModal({ isOpen: true, type: 'success', title: 'Deleted!', message: count === undefined ? data.message : `${data.message} (${count} ${count === 1 ? 'record' : 'records'} removed)` });
+            setTimeout(() => resetForm(), 3000);
         } catch (err) { 
             setIsDeleteModalOpen(false);
-            setStatusModal({ isOpen: true, type: 'error', title: 'System Error', message: 'Server error occurred.' });
+            if (err.status === 401) { logout(); return; }
+            // --- OPEN ERROR STATUS MODAL ---
+            if (err.status === 0) {
+                setStatusModal({ isOpen: true, type: 'error', title: 'System Error', message: 'Server error occurred.' });
+            } else {
+                setStatusModal({ isOpen: true, type: 'error', title: 'Deletion Failed', message: err.message || 'Failed to delete.' });
+            }
         } finally { setLoading(false); }
     };
+
+    const canDelete = Boolean(formData.semname && formData.batch && formData.course && formData.date);
+    const deleteSummary = [['Semester', formData.semname], ['Batch', formData.batch], ['Course', formData.course], ['Date', formData.date ? formatDate(formData.date) : '']];
 
     return (
         <div className={`bg-white rounded-3xl p-8 lg:p-12 shadow-xl border border-gray-100 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
@@ -750,16 +789,36 @@ const DeleteAttendanceForm = ({ animate }) => {
             </div>
 
             <form onSubmit={initiateDelete}>
-                <div className="bg-gray-50 rounded-3xl border border-gray-200 p-8 mb-8">
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                <div className="grid grid-cols-1 lg:grid-cols-5 gap-6 mb-8">
+                    <div className="lg:col-span-3 min-w-0 bg-gray-50 rounded-3xl border border-gray-200 p-6 sm:p-8">
+                        <p className="mb-1 text-xs font-extrabold text-gray-400 uppercase tracking-widest">Attendance Record Selection</p>
+                        <p className="mb-6 text-sm font-medium text-gray-500">These four fields identify the exact attendance record(s) that will be deleted.</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
                         <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Semester</label><div className="relative"><select name="semname" value={formData.semname} onChange={(e) => handleSemesterChange(e.target.value)} className="w-full p-3.5 bg-white border border-gray-200 text-gray-900 text-sm rounded-xl outline-none font-bold focus:ring-4 focus:ring-red-100 focus:border-red-300"><option value="" disabled hidden>Select Sem</option>{semesters.map((sem) => (<option key={sem.value} value={sem.value}>{sem.label}</option>))}</select></div></div>
                         <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Batch</label><NativeSelect options={fetchedData.batches} value={formData.batch} onChange={(val) => setFormData(prev => ({...prev, batch: val}))} placeholder="Select Batch" icon={Users} disabled={!formData.semname} /></div>
                         <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Course</label><NativeSelect options={fetchedData.courses} value={formData.course} onChange={(val) => setFormData(prev => ({...prev, course: val}))} placeholder="Select Course" icon={BookOpen} disabled={!formData.semname || !formData.batch} /></div>
                         <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Date</label><input type="date" name="date" value={formData.date} onChange={(e)=>setFormData(p=>({...p, date:e.target.value}))} className="w-full p-3.5 bg-white border border-gray-200 rounded-xl text-sm font-bold outline-none focus:ring-4 focus:ring-red-100 focus:border-red-300" /></div>
+                        </div>
+                    </div>
+                    <div className={`lg:col-span-2 min-w-0 rounded-3xl border p-6 sm:p-8 transition-colors ${canDelete ? 'border-red-100 bg-red-50/40' : 'border-dashed border-gray-200 bg-white'}`}>
+                        <p className="mb-4 text-xs font-extrabold text-red-500 uppercase tracking-widest">Selected Attendance Record</p>
+                        {canDelete ? (
+                            <div className="grid grid-cols-2 gap-3">
+                                {deleteSummary.map(([label, value]) => (
+                                    <div key={label} className="min-w-0 rounded-xl border border-red-100 bg-white px-4 py-3 shadow-sm">
+                                        <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400">{label}</p>
+                                        <p className="mt-0.5 text-sm font-bold text-gray-900 break-words">{value}</p>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <p className="py-6 text-sm font-medium text-gray-400">Choose a semester, batch, course and date to see exactly which record will be deleted.</p>
+                        )}
                     </div>
                 </div>
-                <div className="flex justify-end">
-                    <button type="submit" className="bg-red-600 hover:bg-red-700 text-white font-bold py-3.5 px-10 rounded-xl text-sm transition-all shadow-lg shadow-red-500/30 hover:shadow-xl flex items-center gap-2 transform active:scale-95">
+                <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-3 border-t border-gray-100 pt-6">
+                    {!canDelete && <p className="text-xs font-medium text-gray-400 sm:mr-2">Select a semester, batch, course and date to enable deletion.</p>}
+                    <button type="submit" disabled={!canDelete} className="w-full sm:w-auto bg-red-600 hover:bg-red-700 text-white font-bold py-3.5 px-10 rounded-xl text-sm transition-all shadow-lg shadow-red-500/30 hover:shadow-xl flex items-center justify-center gap-2 transform active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none disabled:active:scale-100">
                         <Trash2 size={18} /> Delete Permanently
                     </button>
                 </div>
@@ -777,10 +836,20 @@ const DeleteAttendanceForm = ({ animate }) => {
                 isSubmitting={loading}
                 isConfirmDisabled={confirmInput !== 'confirm'}
                 confirmButtonColor="red"
+                softBackdrop
             >
                 <div className="space-y-6">
                     <div className="p-5 bg-red-50 rounded-2xl border border-red-100 text-red-800 text-sm font-medium leading-relaxed">
-                        You are about to delete attendance records for <strong>{formData.batch}</strong> on <strong>{formData.date}</strong>. This action cannot be undone.
+                        You are about to permanently delete attendance records for:
+                        <div className="mt-4 grid grid-cols-2 gap-3">
+                            {deleteSummary.map(([label, value]) => (
+                                <div key={label} className="min-w-0 rounded-xl border border-red-100 bg-white px-4 py-3">
+                                    <p className="text-[10px] font-bold uppercase tracking-wider text-red-400">{label}</p>
+                                    <p className="mt-0.5 text-sm font-bold text-gray-900 break-words">{value}</p>
+                                </div>
+                            ))}
+                        </div>
+                        <p className="mt-4 font-bold">This action cannot be undone.</p>
                     </div>
                     <div>
                         <label className="block text-xs font-bold text-gray-500 tracking-wider mb-2 uppercase">Type "confirm" to proceed</label>

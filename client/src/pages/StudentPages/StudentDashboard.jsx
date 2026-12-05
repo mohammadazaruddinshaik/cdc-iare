@@ -5,6 +5,8 @@ import BarChart from '../../components/BarChart';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
 import Loader from '../../components/Loader';
+import { formatContext, contextKey, sectorKey } from '../../utils/contextLabel';
+import { useStudentSectors } from '../../hooks/useStudentSectors';
 
 // --- ASSET IMPORTS ---
 import leetcodeLogo from '../../assets/leetcode.webp';
@@ -63,6 +65,33 @@ const knownCourses = {
 };
 
 const maxCodingScores = { LeetCode: 6000, CodeChef: 2500, GeeksforGeeks: 3000, GitHub: 1500 };
+const fallbackMaxCodingScore = 1000;
+
+// Backend score key -> existing display name (which also keys platformLogos / maxCodingScores).
+const knownPlatformNames = {
+    leetcode: 'LeetCode',
+    codechef: 'CodeChef',
+    gfg: 'GeeksforGeeks',
+    geeksforgeeks: 'GeeksforGeeks',
+    github: 'GitHub'
+};
+
+const toPlatformLabel = (key) => {
+    const known = knownPlatformNames[String(key).toLowerCase()];
+    if (known) return known;
+    const text = String(key).trim();
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : 'Unknown';
+};
+
+const toPercentage = (present, total) => {
+    const p = Number(present);
+    const t = Number(total);
+    return t > 0 && Number.isFinite(p) ? Math.min(100, Math.max(0, Math.round((p / t) * 100))) : 0;
+};
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const asArray = (v) => (Array.isArray(v) ? v : []);
+
 
 // --- HELPER FUNCTIONS ---
 const getRankBadge = (rank) => {
@@ -114,7 +143,7 @@ const CourseCard = memo(({ course }) => {
                 <div className="mb-2 space-y-1">
                     <div className="flex items-center justify-between text-xs font-semibold text-gray-700">
                         <span>Present: {course.present}</span>
-                        <span>Absent: {course.totalDays - course.present}</span>
+                        <span>Absent: {Math.max(0, course.totalDays - course.present)}</span>
                     </div>
                 </div>
             </div>
@@ -203,6 +232,7 @@ const StudentDashboardPage = () => {
     const [studentData, setStudentData] = useState(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState(null);
+    const [selectedContextKey, setSelectedContextKey] = useState(null);
 
     // --- API FETCHING LOGIC (UPDATED WITH 2.5s DELAY) ---
     const fetchStudentData = useCallback(async () => {
@@ -210,7 +240,7 @@ const StudentDashboardPage = () => {
             setIsLoading(true);
             setError(null);
 
-            // 1. Minimum loading time promise (2500ms)
+            // 1. Minimum loading time promise (1000ms)
             const minLoadTime = new Promise(resolve => setTimeout(resolve, 1000));
 
             // 2. Data fetching promise
@@ -219,15 +249,24 @@ const StudentDashboardPage = () => {
             // 3. Wait for BOTH to complete
             const [_, response] = await Promise.all([minLoadTime, dataFetch]);
 
+            // Normalize once at the boundary: a non-object body is a contract violation, not an empty dashboard
+            if (!isPlainObject(response.data)) {
+                console.error('Dashboard Error: unexpected response shape', response.data);
+                setError("Received an unexpected response from the server.");
+                return;
+            }
             setStudentData(response.data);
 
         } catch (err) {
             console.error('Dashboard Error:', err.message);
-            // Check for critical auth errors
-            if (err.response?.status === 401 || err.response?.status === 403) {
+            const status = err.response?.status;
+            const data = err.response?.data;
+            const backendMessage = [data?.error, data?.message].find((m) => typeof m === 'string' && m.trim());
+            // Auth errors, or a backend that explicitly asks for a re-login, go through the existing logout flow
+            if (status === 401 || status === 403 || (backendMessage && /re-?login/i.test(backendMessage))) {
                 logout(); 
             } else {
-                setError(err.response?.data?.message || "Failed to connect to the server.");
+                setError(backendMessage || "Failed to connect to the server.");
             }
         } finally {
             setIsLoading(false);
@@ -240,15 +279,56 @@ const StudentDashboardPage = () => {
 
     // --- MEMOIZED DATA CALCULATIONS ---
 
+    // One entry per sector/batch: { sector, batch, attendance }
+    const contexts = useMemo(
+        () => asArray(studentData?.attendance).filter(isPlainObject),
+        [studentData]
+    );
+
+    // Sectors for the bottom nav come from student.batches; attendance sectors are appended so no returned data is unreachable
+    const sectorAssignments = useMemo(
+        () => [...asArray(studentData?.student?.batches), ...contexts],
+        [studentData, contexts]
+    );
+    const { sectors, activeSector, activeKey, hasSelection, selectSector, navVisible } = useStudentSectors(sectorAssignments);
+
+    // First visit: start on the sector of the upcoming/ongoing session
+    const nextSessionSector = isPlainObject(studentData?.nextSession) ? sectorKey(studentData.nextSession.sector) : '';
+    useEffect(() => {
+        if (!hasSelection && nextSessionSector && sectors.some((sec) => sec.key === nextSessionSector)) {
+            selectSector(nextSessionSector);
+        }
+    }, [hasSelection, nextSessionSector, sectors, selectSector]);
+
+    // Only attendance belonging to the selected sector is ever used (never mixed across sectors)
+    const sectorContexts = useMemo(
+        () => contexts.filter((ctx) => sectorKey(ctx.sector) === activeKey),
+        [contexts, activeKey]
+    );
+    // More than one batch in the same sector is rare; a small batch picker handles it
+    const activeContext = useMemo(
+        () => sectorContexts.find((ctx) => contextKey(ctx) === selectedContextKey) || sectorContexts[0] || null,
+        [sectorContexts, selectedContextKey]
+    );
+
     const overallAttendance = useMemo(() => {
-        if (!studentData?.attendance?.overallAttendance) return 0;
-        const { totalDays, presentDays } = studentData.attendance.overallAttendance;
-        return totalDays === 0 ? 0 : Math.round((presentDays / totalDays) * 100);
-    }, [studentData]);
+        const overall = activeContext?.attendance?.overallAttendance;
+        if (!isPlainObject(overall)) return 0;
+        return toPercentage(overall.presentDays, overall.totalDays);
+    }, [activeContext]);
+
+    const overallCounts = useMemo(() => {
+        const overall = activeContext?.attendance?.overallAttendance;
+        if (!isPlainObject(overall)) return null;
+        const total = Math.max(Number(overall.totalDays) || 0, 0);
+        const present = Math.min(Math.max(Number(overall.presentDays) || 0, 0), total);
+        return { total, present };
+    }, [activeContext]);
 
     const getCourseData = useMemo(() => {
-        if (!studentData?.attendance?.courseAttendance) return [];
-        return Object.entries(studentData.attendance.courseAttendance).slice(0, 4).map(([courseCode, attendance], index) => {
+        const courseAttendance = activeContext?.attendance?.courseAttendance;
+        if (!isPlainObject(courseAttendance)) return [];
+        return Object.entries(courseAttendance).map(([courseCode, attendance], index) => {
             const safeCode = courseCode ? courseCode.trim() : "Unknown";
             let courseDetails;
 
@@ -268,66 +348,94 @@ const StudentDashboardPage = () => {
                 };
             }
 
+            const presentDays = Number(attendance?.presentDays) || 0;
+            const totalDays = Number(attendance?.totalDays) || 0;
+
             return {
                 id: courseCode, 
                 title: courseDetails.title,
                 icon: courseDetails.icon,
-                progress: attendance.totalDays > 0 ? Math.round((attendance.presentDays / attendance.totalDays) * 100) : 0,
-                present: attendance.presentDays,
-                totalDays: attendance.totalDays,
+                progress: toPercentage(presentDays, totalDays),
+                present: presentDays,
+                totalDays,
                 bgColor: courseDetails.theme.bg,
                 progressColor: courseDetails.theme.progress
             };
         });
-    }, [studentData]);
+    }, [activeContext]);
 
     const getCodingScores = useMemo(() => {
-        if (!studentData?.codingPerformance?.scores) return [];
-        const { scores } = studentData.codingPerformance;
-        return [
-            { platform: "LeetCode", logo: platformLogos.LeetCode, score: scores.leetcode || 0, maxScore: maxCodingScores.LeetCode },
-            { platform: "CodeChef", logo: platformLogos.CodeChef, score: scores.codechef || 0, maxScore: maxCodingScores.CodeChef },
-            { platform: "GeeksforGeeks", logo: platformLogos.GeeksforGeeks, score: scores.gfg || 0, maxScore: maxCodingScores.GeeksforGeeks },
-            { platform: "GitHub", logo: platformLogos.GitHub, score: scores.github || 0, maxScore: maxCodingScores.GitHub },
-        ];
+        const scores = studentData?.codingPerformance?.scores;
+        if (!isPlainObject(scores)) return [];
+        return Object.entries(scores).map(([key, value]) => {
+            const platform = toPlatformLabel(key);
+            const score = Number(value) || 0;
+            return {
+                platform,
+                logo: platformLogos[platform],
+                score,
+                maxScore: maxCodingScores[platform] ?? Math.max(fallbackMaxCodingScore, score)
+            };
+        });
     }, [studentData]);
 
     const getTopCoders = useMemo(() => {
-        if (!studentData?.topCoders) return [];
-        return studentData.topCoders.map((student, index) => ({
+        // Backend order is the ranking; keep it as-is
+        return asArray(studentData?.topCoders).filter(isPlainObject).map((student, index) => ({
             rank: index + 1,
-            name: student.rollno, 
-            id: student.rollno, 
-            totalScore: student.totalScore,
-            scores: { ...student.scores }
+            name: student.rollno ?? '-', 
+            id: `${student.rollno ?? 'coder'}-${index}`, 
+            totalScore: Number(student.totalScore) || 0,
+            scores: isPlainObject(student.scores) ? { ...student.scores } : {}
         }));
     }, [studentData]);
 
-   const formattedTodaySchedule = useMemo(() => {
-        const rawSchedule = studentData?.todaySchedule || [];
-        if (rawSchedule.length === 0) return { hasClass: false };
-        const currentSession = rawSchedule[0];
-        
-        // --- FIX HERE ---
-        // Access index 0 safely. If index 0 is null, it stops before trying to read .name
-        const facultyName = currentSession.faculty?.[0]?.name || "Unknown Faculty";
+    // Does a schedule/session item belong to the active sector (and batch, when attendance gave one)?
+    const inActiveContext = useCallback((item) => {
+        if (!isPlainObject(item) || !activeKey || sectorKey(item.sector) !== activeKey) return false;
+        return !activeContext || String(item.batch ?? '').trim() === String(activeContext.batch ?? '').trim();
+    }, [activeKey, activeContext]);
+
+    const contextSchedule = useMemo(
+        () => asArray(studentData?.todaySchedule).filter(inActiveContext),
+        [studentData, inActiveContext]
+    );
+
+    const formattedTodaySchedule = useMemo(() => {
+        const next = isPlainObject(studentData?.nextSession) ? studentData.nextSession : null;
+        const nextInContext = next && inActiveContext(next);
+
+        if (!nextInContext) {
+            return { hasClass: false, noMoreClasses: contextSchedule.length > 0 };
+        }
+
+        // nextSession has no faculty/room, so take them from the matching period
+        const period = contextSchedule.find((p) =>
+            p.subject === next.subject && p.startTime === next.startTime && p.endTime === next.endTime
+        );
+        const facultyName = asArray(period?.faculty)
+            .map((f) => (typeof f === 'string' ? f : f?.name))
+            .filter(Boolean)
+            .join(', ') || "Unknown Faculty";
 
         return {
             hasClass: true,
             dateObj: new Date(), 
+            badge: next.status === 'Ongoing' ? 'Happening Now' : 'Up Next',
             classInfo: {
-                fullTitle: currentSession.subject || "No Subject",
+                fullTitle: next.subject || "No Subject",
                 faculty: facultyName,
-                room: currentSession.roomNo || "N/A",
-                time: `${currentSession.startTime} - ${currentSession.endTime}`,
+                room: period?.roomNo || "N/A",
+                startTime: next.startTime || '--:--',
+                contextLabel: formatContext(next),
                 borderColor: "border-blue-500/30",
                 glow: "shadow-blue-500/20",
                 textColor: "text-blue-400"
             }
         };
-    }, [studentData]);
+    }, [studentData, inActiveContext, contextSchedule]);
 
-    const isCodingDataAvailable = useMemo(() => getCodingScores.some(item => item.score >= 0), [getCodingScores]);
+    const isCodingDataAvailable = getCodingScores.length > 0;
     const isLeaderboardAvailable = useMemo(() => getTopCoders.some(student => student.totalScore >= 0), [getTopCoders]);
 
     // --- RENDER ---
@@ -336,10 +444,16 @@ const StudentDashboardPage = () => {
     if (error) return <ErrorDisplay message={error} onRetry={fetchStudentData} />;
     if (!studentData) return null;
 
-    const qrLink = studentData?.student?.qrLink;
+    // attendance contexts carry sector + batch only; the semester comes from the student record
+    const studentSem = studentData?.sem ?? studentData?.student?.sem;
+    const heroBatch = String(activeContext?.batch ?? activeSector?.batch ?? '').trim();
+    const heroSem = String(studentSem ?? '').trim();
+    const noAttendanceMessage = activeSector ? `No attendance data available for ${activeSector.label}` : 'No attendance data available';
+
+    const qrLink = typeof studentData?.student?.qrLink === 'string' && studentData.student.qrLink ? studentData.student.qrLink : undefined;
 
     return (
-        <div className="min-h-screen text-gray-800 font-sans bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] overflow-x-hidden pb-12">
+        <div className={`min-h-screen text-gray-800 font-sans bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] overflow-x-hidden ${navVisible ? 'pb-32' : 'pb-12'}`}>
             {/* --- HEADER WRAPPER --- */}
             <div className="bg-gradient-to-br from-[#071225] via-[#0A1B3A] to-[#071225] w-full rounded-bl-[2rem] rounded-br-[2rem] sm:rounded-bl-[3rem] sm:rounded-br-[3rem] relative overflow-hidden pb-12 shadow-2xl">
                 <div className="absolute inset-0 overflow-hidden pointer-events-none">
@@ -351,6 +465,39 @@ const StudentDashboardPage = () => {
                     <Header animate={true} qrCode={qrLink} />
                     <div className="w-full h-px bg-gradient-to-r from-transparent via-white/30 to-transparent my-6"></div>
                     
+                    {/* --- Active sector context --- */}
+                    {activeSector && (
+                        <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
+                            <span key={activeSector.key} className="px-4 py-1.5 rounded-full bg-gradient-to-r from-blue-500/25 to-indigo-500/20 border border-blue-400/30 text-white text-sm font-black tracking-[0.2em] shadow-lg shadow-blue-500/10">
+                                {activeSector.label}
+                            </span>
+                            <div className="flex items-center gap-2 text-sm font-semibold text-slate-300">
+                                {heroBatch && <span>Batch <span className="text-white font-bold">{heroBatch}</span></span>}
+                                {heroBatch && heroSem && <span className="text-slate-600">•</span>}
+                                {heroSem && <span>Sem <span className="text-white font-bold">{heroSem}</span></span>}
+                            </div>
+                            {sectorContexts.length > 1 && (
+                                <div className="flex flex-wrap gap-2">
+                                    {sectorContexts.map((ctx, i) => (
+                                        <button
+                                            key={`${contextKey(ctx)}-${i}`}
+                                            type="button"
+                                            onClick={() => setSelectedContextKey(contextKey(ctx))}
+                                            aria-pressed={ctx === activeContext}
+                                            className={`px-3 py-1 rounded-full text-xs font-bold tracking-wide border transition-colors ${
+                                                ctx === activeContext
+                                                    ? 'bg-blue-600/20 border-blue-500/30 text-blue-300'
+                                                    : 'bg-white/5 border-white/10 text-gray-400 hover:text-white hover:bg-white/10'
+                                            }`}
+                                        >
+                                            Batch {String(ctx.batch ?? '').trim() || '-'}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
                     {/* --- ROW 1: Session & Attendance --- */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mt-8">
                         {/* Session (9 cols) */}
@@ -382,8 +529,13 @@ const StudentDashboardPage = () => {
 
                                                 <div className="min-w-0">
                                                     <span className={`inline-block px-2.5 py-0.5 rounded-full bg-white/5 font-bold text-[9px] uppercase tracking-widest border border-white/10 mb-1.5 shadow-sm ${formattedTodaySchedule.classInfo.textColor}`}>
-                                                        Happening Now
+                                                        {formattedTodaySchedule.badge}
                                                     </span>
+                                                    {formattedTodaySchedule.classInfo.contextLabel && (
+                                                        <span className="inline-block ml-2 px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-300 font-bold text-[9px] uppercase tracking-widest border border-blue-500/20 mb-1.5 shadow-sm">
+                                                            {formattedTodaySchedule.classInfo.contextLabel}
+                                                        </span>
+                                                    )}
                                                     <h3 className="text-2xl sm:text-3xl lg:text-3xl xl:text-4xl font-black text-white leading-tight break-words line-clamp-2">
                                                         {formattedTodaySchedule.classInfo.fullTitle}
                                                     </h3>
@@ -398,7 +550,7 @@ const StudentDashboardPage = () => {
                                                 <div className="flex items-center gap-2">
                                                     <Clock className={`w-5 h-5 ${formattedTodaySchedule.classInfo.textColor}`} />
                                                     <span className="text-xl sm:text-2xl font-bold text-white tracking-tight whitespace-nowrap">
-                                                        {formattedTodaySchedule.classInfo.time.split(' - ')[0]}
+                                                        {formattedTodaySchedule.classInfo.startTime}
                                                     </span>
                                                 </div>
                                                 <div className="flex items-center gap-1.5 text-slate-300 text-xs font-bold bg-white/5 px-2.5 py-1 rounded-md border border-white/5">
@@ -412,7 +564,7 @@ const StudentDashboardPage = () => {
                                         <div className="w-12 h-12 bg-white/5 rounded-full flex items-center justify-center mx-auto mb-3 border border-white/10">
                                             <CalendarDays className="text-slate-500" size={20} />
                                         </div>
-                                        <h3 className="text-lg font-bold text-white">No classes today</h3>
+                                        <h3 className="text-lg font-bold text-white">{formattedTodaySchedule?.noMoreClasses ? "No more classes today" : "No classes today"}</h3>
                                         <p className="text-slate-500 text-xs mt-1">Take a break and recharge!</p>
                                     </div>
                                 )}
@@ -425,14 +577,25 @@ const StudentDashboardPage = () => {
                                 <div className="min-h-[160px] bg-[#0F172A]/80 backdrop-blur-xl rounded-[2rem] p-4 shadow-2xl shadow-blue-500/20 border border-blue-500/30 relative overflow-hidden flex flex-col items-center justify-center group h-full">
                                     <div className="absolute top-0 right-0 w-[200px] h-[200px] bg-blue-600/10 rounded-full blur-[60px] -mr-10 -mt-10 pointer-events-none"></div>
                                     
-                                    <div className="relative z-10 mb-2 transition-transform duration-300">
-                                        <DonutChart 
-                                            percentage={overallAttendance} 
-                                            presentColor="#3b82f6" 
-                                            absentColor="#1e293b"
-                                        />
-                                    </div>
-                                    <p className="text-blue-200 font-medium text-xs tracking-wide bg-blue-950/40 px-3 py-0.5 rounded-full border border-blue-500/20">Overall Attendance</p>
+                                    {activeContext ? (
+                                        <>
+                                            <div className="relative z-10 mb-2 transition-transform duration-300">
+                                                <DonutChart 
+                                                    percentage={overallAttendance} 
+                                                    presentColor="#3b82f6" 
+                                                    absentColor="#1e293b"
+                                                />
+                                            </div>
+                                            <p className="text-blue-200 font-medium text-xs tracking-wide bg-blue-950/40 px-3 py-0.5 rounded-full border border-blue-500/20">Overall Attendance</p>
+                                            {overallCounts && (
+                                                <p className="relative z-10 mt-2 text-[11px] font-semibold text-slate-400">
+                                                    {overallCounts.present} of {overallCounts.total} classes attended
+                                                </p>
+                                            )}
+                                        </>
+                                    ) : (
+                                        <p className="relative z-10 text-center text-xs font-semibold text-slate-400 px-3">{noAttendanceMessage}</p>
+                                    )}
                                 </div>
                             </div>
                         </div>
@@ -450,7 +613,7 @@ const StudentDashboardPage = () => {
                         ) : (
                             <div className="w-full bg-white/10 backdrop-blur-lg rounded-[2.5rem] p-6 flex items-center justify-center border border-white/10 gap-4">
                                 <BookOpen className="w-6 h-6 text-white/70" />
-                                <p className="text-white text-base font-medium">No active course enrollments found.</p>
+                                <p className="text-white text-base font-medium">{activeContext ? 'No active course enrollments found.' : noAttendanceMessage}</p>
                             </div>
                         )}
                     </div>

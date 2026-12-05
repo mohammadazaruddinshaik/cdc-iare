@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { 
     User, Search, Edit, Loader2, Check, AlertCircle, Users, 
     ChevronDown, UserPlus, Trash2, Briefcase, Building, 
@@ -9,11 +9,11 @@ import {
 import { useNavigate } from 'react-router-dom'; 
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
 
 // --- CONFIGURATION ---
 const API_BASE_URL = import.meta.env.VITE_BASE_URL;
 
-const ALL_BRANCHES_FALLBACK = ["CSE", "CSE (AI&ML)", "CSE (CS)","CSE (DS)","IT", "ECE", "EEE", "MECH", "CIVIL"];
 const SEMESTERS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
 
 // --- UI COMPONENTS ---
@@ -375,7 +375,7 @@ const ViewAllStudents = ({ animate, students, isLoading, error, onAction, onDele
         if (!modalAction.data) return;
         setIsActionLoading(true); 
         try {
-            if (modalAction.type === 'delete') await onDelete(modalAction.data.rollno);
+            if (modalAction.type === 'delete') await onDelete(modalAction.data);
             if (modalAction.type === 'reset') await onResetPassword(modalAction.data.rollno);
             setModalAction({ type: null, data: null });
         } catch (error) { console.error(error); } finally { setIsActionLoading(false); }
@@ -496,7 +496,7 @@ const ViewAllStudents = ({ animate, students, isLoading, error, onAction, onDele
                 {renderContent()}
             </div>
 
-            <ModalTemplate isOpen={modalAction.type === 'delete'} onClose={() => setModalAction({type:null,data:null})} onConfirm={handleConfirm} title="Delete Student?" message={`Permanently delete ${modalAction.data?.name} (${modalAction.data?.rollno})?`} confirmText="Yes, Delete" icon={Trash2} colorClass="red" isLoading={isActionLoading} />
+            <ModalTemplate isOpen={modalAction.type === 'delete'} onClose={() => setModalAction({type:null,data:null})} onConfirm={handleConfirm} title="Remove Student?" message={`Remove ${modalAction.data?.name} (${modalAction.data?.rollno}) from your sector's attendance collection? The master student registry is not changed.`} confirmText="Yes, Remove" icon={Trash2} colorClass="red" isLoading={isActionLoading} />
             <ModalTemplate isOpen={modalAction.type === 'reset'} onClose={() => setModalAction({type:null,data:null})} onConfirm={handleConfirm} title="Reset Password?" message={`Reset password for ${modalAction.data?.name} to their roll number?`} confirmText="Confirm Reset" icon={ShieldCheck} colorClass="amber" isLoading={isActionLoading} />
         </div>
     );
@@ -508,71 +508,58 @@ const AddStudentForm = ({ animate, onCancel, onStudentAdded }) => {
     const [selectedSem, setSelectedSem] = useState(null);
     const [fetchingSemData, setFetchingSemData] = useState(false);
     const [availableBatches, setAvailableBatches] = useState([]);
-    const [semCourses, setSemCourses] = useState([]);
     const [semError, setSemError] = useState(null);
+    const semRequest = useRef(0);
 
-    const initialState = { 
-        rollno: "", name: "", branch: "", batch: "", 
-        handles: { leetcode: "", gfg: "", codechef: "", hackerank: "", github: "" } 
-    };
+    const initialState = { rollno: "", batch: "" };
     const [data, setData] = useState(initialState);
     const [submitting, setSubmitting] = useState(false);
 
+    // Batches always come from GET /api/get-sem-info for the selected semester.
     const handleSemSelect = async (sem) => {
-        setSelectedSem(sem); setFetchingSemData(true); setSemError(null); setAvailableBatches([]); setSemCourses([]);
+        const id = ++semRequest.current;
+        setSelectedSem(sem); setFetchingSemData(true); setSemError(null); setAvailableBatches([]);
+        setData(prev => ({ ...prev, batch: "" }));
         try {
-            const res = await fetch(`${API_BASE_URL}/api/get-sem-info/${sem}`, { credentials: "include" });
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            
-            if(!res.ok) throw new Error("Failed to fetch semester info");
-            const result = await res.json();
-            if(result.success && result.data) {
-                setAvailableBatches((result.data.batches || []).map(b => ({ value: b, label: b })));
-                setSemCourses(result.data.courses || []);
-                setData(prev => ({ ...prev, batch: "" }));
-            }
-        } catch (err) { setSemError("Could not load batch info."); } finally { setFetchingSemData(false); }
+            const result = await sectorAdminApi.getSemesterInfo(sem);
+            if (id !== semRequest.current) return;
+            setAvailableBatches((result.data?.batches || []).map(b => ({ value: b, label: b })));
+        } catch (err) {
+            if (id !== semRequest.current) return;
+            if (err.status === 401) { logout(); return; }
+            setSemError(err.message || "Could not load batch info.");
+        } finally { if (id === semRequest.current) setFetchingSemData(false); }
     };
 
     const handleChange = (e) => {
         const { name, value } = e.target;
-        if (['leetcode', 'gfg', 'codechef', 'hackerank', 'github'].includes(name)) {
-            setData(p => ({ ...p, handles: { ...p.handles, [name]: value } }));
-        } else {
-            setData(p => ({ ...p, [name]: value }));
-        }
+        setData(p => ({ ...p, [name]: value }));
     };
 
+    // The student must already exist in the master registry; only semname, rollno and batch are sent.
     const handleSubmit = async (e) => {
-        e.preventDefault(); if(!selectedSem) return; setSubmitting(true);
+        e.preventDefault(); if(!selectedSem) return;
+        if (!data.rollno.trim() || !availableBatches.some(b => b.value === data.batch)) {
+            onStudentAdded({ success: false, message: 'Enter a roll number and select a batch.' });
+            return;
+        }
+        setSubmitting(true);
         try {
-            const payload = { semname: selectedSem, rollno: data.rollno.toUpperCase(), name: data.name.toUpperCase(), branch: data.branch, batch: data.batch, handles: data.handles, courses: semCourses };
-            const res = await fetch(`${API_BASE_URL}/api/admin/add-student`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), credentials: "include" });
-            
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            
-            const result = await res.json();
-
-            if (!res.ok) {
-                onStudentAdded({ success: false, ...result }); 
-            } else {
-                setData(initialState); 
-                onStudentAdded(result); 
-            }
-
-        } catch (err) { 
-            onStudentAdded({ success: false, message: 'Connection Error or Server unavailable.' }); 
+            const result = await sectorAdminApi.addStudent({ semname: selectedSem, rollno: data.rollno.trim().toUpperCase(), batch: data.batch });
+            setData(initialState);
+            onStudentAdded(result);
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            onStudentAdded({ success: false, message: err.message });
         } finally { setSubmitting(false); }
     };
-
-    const branchOptions = ALL_BRANCHES_FALLBACK.map(b => ({ value: b, label: b }));
 
     return (
         <div className={`bg-white rounded-3xl p-6 lg:p-8 shadow-xl border border-gray-100 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
             <div className="flex justify-between items-center mb-8">
                 <div>
                     <h3 className="text-2xl font-bold text-gray-800 tracking-tight">Onboard Student</h3>
-                    <p className="text-gray-500 text-sm mt-1">Add a new student record to the system.</p>
+                    <p className="text-gray-500 text-sm mt-1">Add an already-registered student to your sector's attendance collection.</p>
                 </div>
                 <button onClick={onCancel} className="p-2 bg-gray-50 rounded-full hover:bg-gray-100 transition-colors"><XCircle size={24} className="text-gray-400 hover:text-gray-600"/></button>
             </div>
@@ -594,12 +581,6 @@ const AddStudentForm = ({ animate, onCancel, onStudentAdded }) => {
             <form onSubmit={handleSubmit} className={`space-y-6 transition-all duration-500 ${!selectedSem ? 'opacity-50 pointer-events-none grayscale' : 'opacity-100'}`}>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                     <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Roll Number</label><input type="text" name="rollno" value={data.rollno} onChange={handleChange} required className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
-                    <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Full Name</label><input type="text" name="name" value={data.name} onChange={handleChange} required className="w-full p-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
-                    
-                    <div>
-                        <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Branch</label>
-                        <NativeSelect options={branchOptions} value={data.branch} onChange={(v) => setData(p => ({ ...p, branch: v }))} placeholder="Select Branch" icon={Briefcase} />
-                    </div>
                     
                     <div>
                         <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Batch {selectedSem && `(Sem ${selectedSem})`}</label>
@@ -614,18 +595,6 @@ const AddStudentForm = ({ animate, onCancel, onStudentAdded }) => {
                     </div>
                 </div>
 
-                <fieldset className="p-6 border border-gray-100 rounded-2xl bg-white shadow-sm">
-                    <legend className="text-sm font-bold text-gray-800 px-2 flex items-center gap-2 mb-2"><Code2 size={16} className="text-blue-500"/> Coding Profiles</legend>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {['leetcode', 'gfg', 'codechef', 'hackerank', 'github'].map(p => (
-                            <div key={p}>
-                                <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1 ml-1">{p === 'github' && <Github size={10} />} {p}</label>
-                                <input type="text" name={p} value={data.handles[p]} onChange={handleChange} className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono focus:border-blue-400 focus:bg-white outline-none transition-colors" placeholder={`${p} username`} />
-                            </div>
-                        ))}
-                    </div>
-                </fieldset>
-
                 <div className="flex justify-end pt-4 border-t border-gray-100">
                     <button type="submit" disabled={submitting || !selectedSem || fetchingSemData} className="bg-slate-900 hover:bg-black text-white font-bold py-3 px-8 rounded-xl shadow-lg hover:shadow-xl flex items-center gap-2 disabled:opacity-50 transition-all transform active:scale-95">
                         {submitting ? <Loader2 className="animate-spin" size={18} /> : <><Check size={18} /> Complete Onboarding</>}
@@ -637,112 +606,66 @@ const AddStudentForm = ({ animate, onCancel, onStudentAdded }) => {
 };
 
 // --- 3. MODIFY STUDENT PANEL ---
+// The backend supports changing one thing: the student's batch. Everything else is shown read-only.
 const ModifyStudentPanel = ({ animate, preloadedStudent, onCancel, onStudentUpdated, currentSemester }) => {
     const { logout } = useAuth();
-    const [editData, setEditData] = useState(null);
-    const [isSubmitting, setIsSubmitting] = useState(false);
-    
-    // NEW: State for API fetched batches
-    const [fetchedBatches, setFetchedBatches] = useState([]);
+    const student = preloadedStudent;
+    const [batch, setBatch] = useState(student?.batch || '');
+    const [batches, setBatches] = useState([]);
     const [isLoadingBatches, setIsLoadingBatches] = useState(false);
-    
-    // Load student data
-    useEffect(() => { 
-        if (preloadedStudent) {
-            setEditData({ ...preloadedStudent, handles: { ...preloadedStudent.handles } }); 
-        }
-    }, [preloadedStudent]);
+    const [batchError, setBatchError] = useState(null);
+    const [attempt, setAttempt] = useState(0);
+    const [isSubmitting, setIsSubmitting] = useState(false);
+    const [formError, setFormError] = useState('');
 
-    // NEW: Fetch Batches from API based on Current Semester
+    // Fetch the selected semester's batches every time this panel opens (never a static or stale list).
     useEffect(() => {
-        const fetchBatchConfig = async () => {
-            if (!currentSemester) return;
-            
-            setIsLoadingBatches(true);
-            try {
-                const response = await fetch(`${API_BASE_URL}/api/get-sem-config/${currentSemester}`, {
-                    method: 'GET',
-                    credentials: 'include', // Include cookies/token
-                    headers: {
-                        'Content-Type': 'application/json'
-                    }
-                });
-
-                if (response.status === 401 || response.status === 403) {
-                    logout();
-                    return;
-                }
-
-                const result = await response.json();
-
-                // Check success and extract batch names from the config array
-                if (result.success && result.data && Array.isArray(result.data.config)) {
-                    // Map through config to get "name"
-                    const batchList = result.data.config.map(item => ({
-                        value: item.name,
-                        label: item.name
-                    }));
-                    setFetchedBatches(batchList);
-                }
-            } catch (error) {
-                console.error("Failed to fetch batch config:", error);
-            } finally {
-                setIsLoadingBatches(false);
-            }
-        };
-
-        fetchBatchConfig();
-    }, [currentSemester, logout]);
+        let cancelled = false;
+        setIsLoadingBatches(true); setBatchError(null); setBatches([]); setFormError('');
+        sectorAdminApi.getSemesterInfo(currentSemester)
+            .then((result) => {
+                if (cancelled) return;
+                const list = Array.isArray(result.data?.batches) ? result.data.batches : [];
+                setBatches(list);
+                setBatch(list.includes(student?.batch) ? student.batch : '');
+            })
+            .catch((err) => {
+                if (cancelled) return;
+                if (err.status === 401) { logout(); return; }
+                setBatchError(err.message || 'Could not load batches.');
+            })
+            .finally(() => { if (!cancelled) setIsLoadingBatches(false); });
+        return () => { cancelled = true; };
+    }, [currentSemester, student?.rollno, student?.batch, attempt, logout]);
 
     const handleUpdate = async (e) => {
-        e.preventDefault(); 
-        setIsSubmitting(true);
+        e.preventDefault();
+        if (!currentSemester || !student?.rollno) return;
+        if (!batches.includes(batch)) { setFormError('Select a batch from the list.'); return; }
+        if (batch === student.batch) { setFormError('Select a different batch to save a change.'); return; }
+
+        setIsSubmitting(true); setFormError('');
         try {
-            const payload = { 
-                semname: currentSemester, 
-                rollno: editData.rollno, 
-                name: editData.name, 
-                branch: editData.branch, 
-                batch: editData.batch, 
-                handles: editData.handles 
-            };
-            const response = await fetch(`${API_BASE_URL}/api/admin/update-student`, { 
-                method: 'PATCH', 
-                headers: { 'Content-Type': 'application/json' }, 
-                body: JSON.stringify(payload), 
-                credentials: "include" 
-            });
-            
-            if (response.status === 401 || response.status === 403) { logout(); return; }
-            if (!response.ok) throw new Error('Update failed');
-            
-            await response.json(); 
-            onStudentUpdated(true, 'Student updated successfully!'); 
+            const result = await sectorAdminApi.updateStudent({ semname: currentSemester, rollno: student.rollno, newBatch: batch });
+            onStudentUpdated(true, result.message || 'Student batch updated successfully.');
             onCancel();
-        } catch (error) { 
-            onStudentUpdated(false, error.message || 'Failed to update student.'); 
-        } finally { 
-            setIsSubmitting(false); 
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            onStudentUpdated(false, err.message || 'Failed to update student.');
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
-    if (!editData) return null;
+    if (!student) return null;
 
-    // Logic to ensure the student's current batch is in the list even if API fails or doesn't have it
-    let batchOpts = [...fetchedBatches];
-    
-    // If API returned nothing (or failed), fall back to just the student's current batch if it exists
-    if (batchOpts.length === 0 && editData.batch) {
-        batchOpts.push({ value: editData.batch, label: editData.batch });
-    } else if (editData.batch && !batchOpts.find(b => b.value === editData.batch)) {
-        // If student has a batch that isn't in the active config, add it solely for display
-        batchOpts.push({ value: editData.batch, label: `${editData.batch} (Legacy)` });
-    }
+    const readOnlyClass = "w-full p-3 bg-gray-50 border border-gray-200 rounded-xl text-sm font-bold text-gray-500 outline-none cursor-not-allowed";
+    const batchOpts = batches.map(b => ({ value: b, label: b }));
 
     return (
         <div className={`bg-white rounded-3xl p-6 lg:p-8 shadow-2xl border border-gray-100 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
             <div className="flex justify-between items-center mb-8 border-b border-gray-100 pb-6">
-                <h3 className="text-2xl font-bold text-gray-900 tracking-tight">Edit Student Profile</h3>
+                <h3 className="text-2xl font-bold text-gray-900 tracking-tight">Change Student Batch</h3>
                 <button onClick={onCancel} className="p-2 bg-gray-50 rounded-full hover:bg-gray-100 transition-colors"><XCircle size={24} className="text-gray-400 hover:text-gray-600"/></button>
             </div>
             
@@ -751,17 +674,17 @@ const ModifyStudentPanel = ({ animate, preloadedStudent, onCancel, onStudentUpda
                     <div className="bg-gray-50 p-6 rounded-3xl border border-gray-200 text-center sticky top-6 z-10">
                         <div className="flex justify-center mb-4">
                             <StudentAvatar 
-                                key={editData.rollno}
-                                url={`https://iare-data.s3.ap-south-1.amazonaws.com/uploads/STUDENTS/${editData.rollno}/${editData.rollno}.jpg`}
-                                name={editData.name}
+                                key={student.rollno}
+                                url={`https://iare-data.s3.ap-south-1.amazonaws.com/uploads/STUDENTS/${student.rollno}/${student.rollno}.jpg`}
+                                name={student.name}
                                 size="w-32 h-32"
                             />
                         </div>
-                        <h2 className="text-lg font-bold text-gray-900 mt-4">{editData.name}</h2>
-                        <p className="font-bold text-gray-400 text-sm mb-6">{editData.rollno}</p>
+                        <h2 className="text-lg font-bold text-gray-900 mt-4">{student.name}</h2>
+                        <p className="font-bold text-gray-400 text-sm mb-6">{student.rollno}</p>
                         <div className="space-y-3 text-left bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
                             <div className="flex justify-between text-xs"><span className="text-gray-400 font-bold uppercase">Semester</span><span className="font-bold text-gray-800">{currentSemester}</span></div>
-                            <div className="flex justify-between text-xs"><span className="text-gray-400 font-bold uppercase">Branch</span><span className="font-bold text-gray-800">{editData.branch}</span></div>
+                            <div className="flex justify-between text-xs"><span className="text-gray-400 font-bold uppercase">Branch</span><span className="font-bold text-gray-800">{student.branch}</span></div>
                         </div>
                     </div>
                 </div>
@@ -769,35 +692,33 @@ const ModifyStudentPanel = ({ animate, preloadedStudent, onCancel, onStudentUpda
                 <div className="lg:col-span-2">
                     <form onSubmit={handleUpdate} className="space-y-6">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Full Name</label><input type="text" value={editData.name} onChange={e => setEditData({...editData, name: e.target.value})} className="w-full p-3 bg-white border border-gray-200 rounded-xl text-sm font-bold focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none" /></div>
+                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Full Name</label><input type="text" value={student.name || ''} readOnly className={readOnlyClass} /></div>
+                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Roll Number</label><input type="text" value={student.rollno || ''} readOnly className={readOnlyClass} /></div>
+                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Branch</label><input type="text" value={student.branch || ''} readOnly className={readOnlyClass} /></div>
+                            <div><label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Email</label><input type="text" value={student.email || ''} readOnly className={readOnlyClass} /></div>
                             
-                            <div>
-                                <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Batch</label>
+                            <div className="md:col-span-2">
+                                <label className="block text-xs font-bold text-gray-500 mb-1 ml-1 uppercase">Batch (Current: {student.batch || '—'})</label>
                                 <NativeSelect 
                                     options={batchOpts} 
-                                    value={editData.batch} 
-                                    onChange={(v) => setEditData({...editData, batch: v})} 
+                                    value={batch} 
+                                    onChange={(v) => { setBatch(v); setFormError(''); }} 
                                     placeholder={isLoadingBatches ? "Loading..." : "Select Batch"}
-                                    disabled={isLoadingBatches}
+                                    disabled={isLoadingBatches || !!batchError}
                                 />
+                                {batchError && (
+                                    <div className="mt-2 text-xs text-red-600 font-bold flex items-center gap-3">
+                                        <span>{batchError}</span>
+                                        <button type="button" onClick={() => setAttempt(n => n + 1)} className="underline text-blue-600">Retry</button>
+                                    </div>
+                                )}
+                                {formError && <div className="mt-2 text-xs text-red-600 font-bold">{formError}</div>}
                             </div>
                         </div>
-                        
-                        <fieldset className="p-6 border border-gray-100 rounded-2xl bg-white shadow-sm">
-                            <legend className="text-sm font-bold text-gray-800 px-2 flex items-center gap-2 mb-2"><Code2 size={16} className="text-blue-500"/> Update Handles</legend>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                {['leetcode', 'gfg', 'codechef', 'hackerank'].map(p => (
-                                    <div key={p}>
-                                        <label className="block text-[10px] font-bold text-gray-400 uppercase mb-1 ml-1">{p}</label>
-                                        <input type="text" value={editData.handles?.[p] || ''} onChange={e => setEditData({...editData, handles: {...editData.handles, [p]: e.target.value}})} className="w-full p-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono focus:border-blue-400 focus:bg-white outline-none" />
-                                    </div>
-                                ))}
-                            </div>
-                        </fieldset>
 
                         <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
                             <button type="button" onClick={onCancel} disabled={isSubmitting} className="px-6 py-2.5 bg-white border border-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-50 transition-colors">Cancel</button>
-                            <button type="submit" disabled={isSubmitting} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-lg flex items-center gap-2 transition-all disabled:opacity-70">
+                            <button type="submit" disabled={isSubmitting || isLoadingBatches || !!batchError || !batch} className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold shadow-lg flex items-center gap-2 transition-all disabled:opacity-70">
                                 {isSubmitting ? <Loader2 className="animate-spin" size={18} /> : <><Save size={18} /> Save Changes</>}
                             </button>
                         </div>
@@ -821,6 +742,7 @@ const ManageStudentPage = () => {
     const [toast, setToast] = useState({ message: '', type: '' });
     const [currentSemester, setCurrentSemester] = useState(null);
     const [preloadedStudent, setPreloadedStudent] = useState(null);
+    const [modifyKey, setModifyKey] = useState(0);
     const [derivedBatches, setDerivedBatches] = useState([]);
     
     const [resetSuccessData, setResetSuccessData] = useState(null); 
@@ -831,37 +753,17 @@ const ManageStudentPage = () => {
 
         setIsLoading(true); setError(null); setStudents([]); 
         try {
-            const url = `${API_BASE_URL}/api/admin/view-students/${currentSemester}`;
-            const response = await fetch(url, { method: "GET", credentials: "include" });
-            
-            if (response.status === 401 || response.status === 403) {
-                logout();
-                return;
-            }
-
-            if (!response.ok) {
-                let errorMessage = `Server Error: ${response.status}`;
-                try {
-                    const errorData = await response.json();
-                    if (errorData.error) {
-                        if (errorData.error.includes("Collection") && errorData.error.includes("does not exist")) {
-                            errorMessage = errorData.error.replace("Collection ", "").replace(/'/g, "");
-                        } else {
-                            errorMessage = errorData.error;
-                        }
-                    }
-                } catch (e) {
-                    if (response.status === 404) errorMessage = "No students found";
-                }
-                throw new Error(errorMessage);
-            }
-
-            const data = await response.json();
-            const fetchedStudents = data.AllStudents || [];
+            const data = await sectorAdminApi.getStudents(currentSemester);
+            const fetchedStudents = Array.isArray(data.AllStudents) ? data.AllStudents : [];
             setStudents(fetchedStudents);
             const uniqueBatches = Array.from(new Set(fetchedStudents.map(s => s.batch).filter(Boolean))).sort();
             setDerivedBatches(uniqueBatches);
-        } catch (err) { setError(err); setStudents([]); setDerivedBatches([]); } finally { setIsLoading(false); }
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            let message = err.message;
+            if (message.includes("Collection") && message.includes("does not exist")) message = message.replace("Collection ", "").replace(/'/g, "");
+            setError(new Error(message)); setStudents([]); setDerivedBatches([]);
+        } finally { setIsLoading(false); }
     }, [currentSemester, user, logout, navigate]);
 
     useEffect(() => {
@@ -887,17 +789,18 @@ const ManageStudentPage = () => {
         }
     };
 
-    const handleAction = (tabId, data = null) => { setPreloadedStudent(data); setActiveTab(tabId); };
+    const handleAction = (tabId, data = null) => { setPreloadedStudent(data); if (data) setModifyKey(k => k + 1); setActiveTab(tabId); };
     
-    const handleStudentDelete = async (rollno) => {
+    // Removes the student from this sector's attendance collection only; the master registry is unchanged.
+    const handleStudentDelete = async (student) => {
         try {
-            const res = await fetch(`${API_BASE_URL}/api/admin/delete-student`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ semname: currentSemester, rollno: rollno }), credentials: "include" });
-            
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            if (!res.ok) throw new Error('Delete failed');
-            
-            refresh(true, 'Student deleted successfully');
-        } catch (e) { throw e; }
+            const result = await sectorAdminApi.deleteStudent({ semname: currentSemester, rollno: student.rollno, batch: student.batch });
+            refresh(true, result.message || 'Student removed from the sector attendance collection.');
+        } catch (e) {
+            if (e.status === 401) { logout(); return; }
+            showToast('error', e.message);
+            throw e;
+        }
     };
     
     const handlePasswordReset = async (username) => {
@@ -968,12 +871,12 @@ const ManageStudentPage = () => {
                 </div>
                 <div className={activeTab === 'find' ? 'block' : 'hidden'}>
                     {preloadedStudent ? (
-                        <ModifyStudentPanel animate={animate} preloadedStudent={preloadedStudent} currentSemester={currentSemester} onCancel={() => setActiveTab('view')} onStudentUpdated={refresh} />
+                        <ModifyStudentPanel key={modifyKey} animate={animate} preloadedStudent={preloadedStudent} currentSemester={currentSemester} onCancel={() => setActiveTab('view')} onStudentUpdated={refresh} />
                     ) : (
                         <div className="bg-white rounded-3xl p-10 shadow-xl border border-gray-100 text-center animate-in fade-in zoom-in-95 flex flex-col items-center justify-center min-h-[400px]">
                             <div className="p-4 bg-blue-50 text-blue-500 rounded-full mb-4"><Search size={40} /></div>
                             <h3 className="text-xl font-bold text-gray-900">Find & Modify</h3>
-                            <p className="text-gray-500 mb-6 font-medium max-w-sm">Select a student from the <b>Directory</b> to edit their profile details or update coding handles.</p>
+                            <p className="text-gray-500 mb-6 font-medium max-w-sm">Select a student from the <b>Directory</b> to change their batch.</p>
                             <button onClick={() => setActiveTab('view')} className="px-8 py-3 bg-slate-900 text-white rounded-xl font-bold hover:bg-black transition-all shadow-lg hover:shadow-xl hover:-translate-y-1">Go to Directory</button>
                         </div>
                     )}

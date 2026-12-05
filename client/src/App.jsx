@@ -3,6 +3,10 @@ import { BrowserRouter, Routes, Route, Outlet } from 'react-router-dom';
 
 // --- Context & Core Components ---
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { StudentSectorProvider } from './context/StudentSectorContext';
+import StudentSectorNav from './components/StudentSectorNav';
+import { FacultySectorProvider } from './context/FacultySectorContext';
+import FacultySectorNav from './components/FacultySectorNav';
 import ProtectedRoute from './components/ProtectedRoute';
 import ErrorPage from './components/ErrorPage'; 
 import Loader from './components/Loader'; 
@@ -22,6 +26,12 @@ const BatchWiseReport = lazy(() => import('./pages/CommonPages/BatchWiseReportPa
 
 // 2. Admin Pages
 const AdminDashboard = lazy(() => import('./pages/AdminPages/AdminDashboard'));
+const SuperAdminDashboard = lazy(() => import('./pages/SuperAdminPages/SuperAdminDashboard'));
+const SectorManagementPage = lazy(() => import('./pages/SuperAdminPages/SectorManagementPage'));
+const AdminManagementPage = lazy(() => import('./pages/SuperAdminPages/AdminManagementPage'));
+const SuperAdminManageFacultyPage = lazy(() => import('./pages/SuperAdminPages/ManageFacultyPage'));
+const ManageStudentsPage = lazy(() => import('./pages/SuperAdminPages/ManageStudentsPage'));
+const SuperAdminSystemAdministrationPage = lazy(() => import('./pages/SuperAdminPages/SystemAdministrationPage'));
 const AdminProfilePage = lazy(() => import('./pages/AdminPages/AdminProfilePage'));
 const AdminTimetablePage = lazy(() => import('./pages/AdminPages/AdminTimeTablePage'));
 const ManageStudentPage = lazy(() => import('./pages/AdminPages/ManageStudentPage'));
@@ -43,6 +53,7 @@ const FacultyProfilePage = lazy(() => import('./pages/FacultyPages/FacultyProfil
 const FacultyMarkAttendancePage = lazy(() => import('./pages/FacultyPages/FacultyMarkAttendancePage'));
 const UpdateStudentPage = lazy(() => import('./pages/FacultyPages/UpdateStudentPage'));
 const FacultyTimetablePage = lazy(() => import('./pages/FacultyPages/FacultyTimeTablePage'));
+const FacultyAnnouncementsPage = lazy(() => import('./pages/FacultyPages/FacultyAnnouncementsPage'));
 
 // 4. Student Pages
 const StudentDashboard = lazy(() => import('./pages/StudentPages/StudentDashboard'));
@@ -118,7 +129,7 @@ const AppRoutes = () => {
         <Route path="/timetable" element={<TimeTablePage />} />
 
         {/* --- Shared Admin, Faculty & Guest Routes --- */}
-        <Route element={<ProtectedRoute allowedRoles={['admin', 'faculty', 'guest_faculty']} />}>
+        <Route element={<ProtectedRoute allowedRoles={['SECTOR_ADMIN', 'faculty', 'guest_faculty']} />}>
           <Route path="/post-attendance" element={<PostAttendance />} />
           <Route path="/post-attendance-multiple" element={<MultiBatchAttendancePage />} />
           <Route path="/mark-attendance" element={<FacultyMarkAttendancePage />} />
@@ -127,7 +138,7 @@ const AppRoutes = () => {
         </Route>
 
         {/* --- Admin Only Routes --- */}
-        <Route element={<ProtectedRoute requiredRole="admin" />}>
+        <Route element={<ProtectedRoute requiredRole="SECTOR_ADMIN" />}>
           <Route path="/admin/dashboard" element={
             <NetworkGuard>
               <AdminDashboard />
@@ -152,6 +163,16 @@ const AppRoutes = () => {
           <Route path="/admin/combined-attendance-report" element={<CombinedAttendanceReportPage />} />
         </Route>
 
+        {/* --- Super Admin Only Routes --- */}
+        <Route element={<ProtectedRoute requiredRole="SUPER_ADMIN" />}>
+          <Route path="/super-admin/dashboard" element={<SuperAdminDashboard />} />
+          <Route path="/super-admin/sectors" element={<SectorManagementPage />} />
+          <Route path="/super-admin/admins" element={<AdminManagementPage />} />
+          <Route path="/super-admin/faculty" element={<SuperAdminManageFacultyPage />} />
+          <Route path="/super-admin/students" element={<ManageStudentsPage />} />
+          <Route path="/super-admin/system-administration" element={<SuperAdminSystemAdministrationPage />} />
+        </Route>
+
         {/* --- Faculty Only Routes --- */}
         <Route element={<ProtectedRoute requiredRole="faculty" />}>
           <Route path="/faculty/dashboard" element={
@@ -163,6 +184,7 @@ const AppRoutes = () => {
           <Route path="/faculty/update-student" element={<UpdateStudentPage />} />
           <Route path="/faculty/students" element={<ViewAttendance />} />
           <Route path="/faculty/timetable" element={<FacultyTimetablePage />} />
+          <Route path="/faculty/announcements" element={<FacultyAnnouncementsPage />} />
         </Route>
 
         {/* --- Student Only Routes --- */}
@@ -221,7 +243,13 @@ function App() {
         {errorType ? (
           <ErrorPage type={errorType} onRetry={handleRetry} />
         ) : (
-          <AppRoutes />
+          <StudentSectorProvider>
+            <FacultySectorProvider>
+              <AppRoutes />
+              <StudentSectorNav />
+              <FacultySectorNav />
+            </FacultySectorProvider>
+          </StudentSectorProvider>
         )}
       </AuthProvider>
     </BrowserRouter>

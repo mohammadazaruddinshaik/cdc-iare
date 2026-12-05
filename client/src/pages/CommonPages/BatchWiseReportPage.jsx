@@ -1,8 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom'; 
-import { FileText, FileSpreadsheet, Download, Calendar, Info, ChevronDown, GraduationCap, Users } from 'lucide-react';
+import { FileText, FileSpreadsheet, Download, Calendar, Info, ChevronDown, GraduationCap, Users, Building2, Clock } from 'lucide-react';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { saveBlob, todayString } from '../../utils/downloadFile';
+import { ROLES } from '../../utils/roleDashboard';
 
 
 // --- Reusable Helper Components ---
@@ -40,16 +43,23 @@ const BatchWiseReport = () => {
     const [semname, setSemname] = useState('');
     const [date, setDate] = useState('');
     const [selectedBatch, setSelectedBatch] = useState('');
+    const [selectedSector, setSelectedSector] = useState('');
+    const [session, setSession] = useState('');
     
     // Data State
     const [fetchedBatches, setFetchedBatches] = useState([]);
+    // Sector Admin: Semester -> Batch -> Date -> Session, no sector (the backend resolves it).
+    // Faculty: Semester -> Sector (GET /api/accessible-sectors, loaded once when this page renders) -> Batch -> Date -> Session.
+    const isSectorAdmin = user?.role === ROLES.SECTOR_ADMIN;
+    const [accessible, setAccessible] = useState({ data: {}, loading: !isSectorAdmin, error: '' });
+    const [batchesFor, setBatchesFor] = useState('');
+    const batchRequest = useRef(0); // ignores a slow response for a semester that is no longer selected
     
     // UI State
     const [isLoading, setIsLoading] = useState(false);
     const [isFetchingBatches, setIsFetchingBatches] = useState(false);
     const [toast, setToast] = useState({ message: '', type: 'info', visible: false });
 
-    const backendUrl = import.meta.env.VITE_BASE_URL;
     const semesters = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
 
     useEffect(() => {
@@ -58,7 +68,7 @@ const BatchWiseReport = () => {
             return;
         }
         
-        setDate(new Date().toISOString().split("T")[0]);
+        setDate(todayString());
         setTimeout(() => setAnimate(true), 100);
     }, [user, navigate]);
 
@@ -66,37 +76,68 @@ const BatchWiseReport = () => {
         setToast({ message, type, visible: true });
     };
 
-    // Fetch batches when semester changes
-    const handleSemesterChange = async (semValue) => {
-        setSemname(semValue);
-        setSelectedBatch(''); 
-        setFetchedBatches([]); 
+    useEffect(() => {
+        if (!user || isSectorAdmin) return undefined;
+        let cancelled = false;
+        sectorAdminApi.getAccessibleSectors()
+            .then((response) => { if (!cancelled) setAccessible({ data: response.data && typeof response.data === 'object' ? response.data : {}, loading: false, error: '' }); })
+            .catch((error) => {
+                if (cancelled) return;
+                if (error.status === 401) { logout(); return; }
+                setAccessible({ data: {}, loading: false, error: error.message });
+            });
+        return () => { cancelled = true; };
+    }, [user, isSectorAdmin, logout]);
+
+    const sectorsFor = (sem) => (Array.isArray(accessible.data[sem]) ? accessible.data[sem] : []);
+    const availableSectors = sectorsFor(semname);
+    const sectorReady = isSectorAdmin || Boolean(selectedSector); // Sector Admin has no sector to wait for
+
+    // Batches: Sector Admin GET /api/get-sem-info?semname= (cached per semester).
+    // Faculty GET /api/get-sem-info?semname=&sector= (only for an accessible sector of that semester, cached per semester + sector).
+    const loadBatches = async (semValue, sectorValue) => {
+        if (!isSectorAdmin && !sectorsFor(semValue).includes(sectorValue)) return;
+        const cacheKey = isSectorAdmin ? semValue : `${semValue}|${sectorValue}`;
+        if (batchesFor === cacheKey && fetchedBatches.length > 0) return;
+        const id = ++batchRequest.current;
+        setFetchedBatches([]);
+        setBatchesFor('');
         setIsFetchingBatches(true);
 
         try {
-            const res = await fetch(`${backendUrl}/api/get-sem-info/${semValue}`, { 
-                method: "GET", 
-                credentials: "include" 
-            });
-
-            if (res.status === 401 || res.status === 403) {
-                logout();
-                return;
-            }
-
-            const responseData = await res.json();
-            
-            if (responseData.success && responseData.data) {
-                setFetchedBatches(responseData.data.batches || []);
-            } else {
-                showToast("No batches found for this semester.", "info");
-            }
+            const responseData = isSectorAdmin
+                ? await sectorAdminApi.getSemesterInfo(semValue)
+                : await sectorAdminApi.getFacultySemesterInfo({ semname: semValue, sector: sectorValue });
+            if (id !== batchRequest.current) return;
+            setFetchedBatches(responseData.data?.batches || []);
+            setBatchesFor(cacheKey);
+            if (!responseData.data?.batches?.length) showToast("No batches found for this semester.", "info");
         } catch (err) {
-            console.error("Error fetching batches:", err);
-            showToast("Failed to load batches.", "error");
+            if (id !== batchRequest.current) return;
+            if (err.status === 401 || err.status === 403) { logout(); return; }
+            showToast(`Failed to load batches. ${err.message}`, "error");
         } finally {
-            setIsFetchingBatches(false);
+            if (id === batchRequest.current) setIsFetchingBatches(false);
         }
+    };
+
+    // Semester -> Sector -> Batch: changing a field clears everything that depends on it.
+    const handleSectorChange = (semValue, sectorValue) => {
+        setSelectedSector(sectorValue);
+        setSelectedBatch('');
+        // A different sector never keeps the previous sector's batch options
+        batchRequest.current += 1; setFetchedBatches([]); setBatchesFor(''); setIsFetchingBatches(false);
+        if (sectorValue) loadBatches(semValue, sectorValue);
+    };
+
+    const handleSemesterChange = (semValue) => {
+        setSemname(semValue);
+        setSelectedBatch('');
+        if (semValue !== batchesFor) { batchRequest.current += 1; setFetchedBatches([]); setBatchesFor(''); setIsFetchingBatches(false); }
+        setSelectedSector('');
+        if (isSectorAdmin) { loadBatches(semValue); return; }
+        const sectors = sectorsFor(semValue);
+        if (sectors.length === 1) handleSectorChange(semValue, sectors[0]); // a single accessible sector is selected for the user
     };
 
     const handleDownload = async (format) => {
@@ -109,63 +150,31 @@ const BatchWiseReport = () => {
             showToast("⚠️ Please select a date.", 'error');
             return;
         }
+        if (!sectorReady) {
+            showToast("⚠️ Please select a sector.", 'error');
+            return;
+        }
         if (!selectedBatch) {
             showToast("⚠️ Please select a batch.", 'error');
+            return;
+        }
+        if (!session) {
+            showToast("⚠️ Please select a session (FN/AN).", 'error');
             return;
         }
 
         setIsLoading(true);
 
-        // Construct Query Params
-        const params = new URLSearchParams();
-        params.append("semname", semname);
-        params.append("date", date);
-        params.append("batch", selectedBatch);
-
-        const isPdf = format === 'pdf';
-        const endpoint = isPdf
-            ? `/api/attendance-report-pdf`
-            : `/api/attendance-report-excel`;
-        
-        const fileExtension = isPdf ? 'pdf' : 'xlsx';
-        const url = `${backendUrl}${endpoint}?${params.toString()}`;
-
         try {
-            const response = await fetch(url, {
-                method : "GET", 
-                credentials: "include"
-            });
-            
-            if (response.status === 401 || response.status === 403) {
-                logout();
-                return;
-            }
-
-            if (!response.ok) {
-                const errorData = await response.json().catch(() => ({}));
-                throw new Error(errorData.message || "Download failed. No records found.");
-            }
-
-            // --- BINARY DOWNLOAD LOGIC ---
-            const blob = await response.blob();
-            const blobUrl = URL.createObjectURL(blob);
-
-            // Simple filename using just the batch and extension
-            const filename = `CDC-${selectedBatch}.${fileExtension}`; 
-
-            const a = document.createElement("a");
-            a.href = blobUrl;
-            a.download = filename; 
-            document.body.appendChild(a);
-            a.click();
-            
-            // Cleanup
-            a.remove();
-            URL.revokeObjectURL(blobUrl);
-            
+            // GET /api/attendance-report-{excel|pdf}?semname&batch&date&session&sector  (sector = the one picked from the sector options)
+            const report = { semname, batch: selectedBatch, date, session };
+            const { blob, filename } = isSectorAdmin
+                ? await (format === 'pdf' ? sectorAdminApi.downloadBatchAttendanceReportPdf : sectorAdminApi.downloadBatchAttendanceReportExcel)(report)
+                : await (format === 'pdf' ? sectorAdminApi.downloadFacultyBatchAttendanceReportPdf : sectorAdminApi.downloadFacultyBatchAttendanceReportExcel)({ ...report, sector: selectedSector });
+            saveBlob(blob, filename);
             showToast(`✅ ${format.toUpperCase()} report downloaded successfully.`, 'success');
         } catch (error) {
-            console.error("Download Error:", error);
+            if (error.status === 401) { logout(); return; }
             showToast(`❌ ${error.message}`, 'error');
         } finally {
             setIsLoading(false);
@@ -246,19 +255,34 @@ const BatchWiseReport = () => {
                                 </div>
                             </div>
 
-                            {/* 2. Date Selection */}
-                            <div className="space-y-1.5">
-                                <label htmlFor="date" className="flex items-center gap-2 text-sm font-semibold text-gray-300">
-                                    <Calendar size={16}/> Date
+                            {/* 2. Sector Selection (Faculty only, from /api/accessible-sectors) */}
+                            {!isSectorAdmin && <div className="space-y-1.5">
+                                <label className="flex items-center gap-2 text-sm font-semibold text-gray-300">
+                                    <Building2 size={16} /> Sector
                                 </label>
-                                <input
-                                    type="date"
-                                    id="date"
-                                    value={date}
-                                    onChange={(e) => setDate(e.target.value)}
-                                    className="w-full px-3 py-2 bg-white/5 border border-white/20 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
-                                />
-                            </div>
+                                <div className="relative">
+                                    <select
+                                        value={selectedSector}
+                                        onChange={(e) => handleSectorChange(semname, e.target.value)}
+                                        disabled={!semname || accessible.loading || availableSectors.length === 0}
+                                        className="w-full appearance-none px-3 py-2 bg-white/5 border border-white/20 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                    >
+                                        <option value="" disabled className="bg-[#0A1B3A] text-gray-400">
+                                            {accessible.loading ? "Loading..." : !semname ? "Select Semester First" : availableSectors.length ? "Select a Sector..." : "No sector available"}
+                                        </option>
+                                        {availableSectors.map((sector) => (
+                                            <option key={sector} value={sector} className="bg-[#0A1B3A] text-white">
+                                                {sector.toUpperCase()}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-gray-400">
+                                        <ChevronDown size={16} />
+                                    </div>
+                                </div>
+                                {accessible.error && <p className="text-xs text-red-300">{accessible.error}</p>}
+                                {!accessible.error && semname && !accessible.loading && availableSectors.length === 0 && <p className="text-xs text-amber-300">No accessible sectors available for this semester.</p>}
+                            </div>}
 
                             {/* 3. Batch Selection (Dynamic) */}
                             <div className="space-y-1.5 relative">
@@ -269,11 +293,11 @@ const BatchWiseReport = () => {
                                     <select
                                         value={selectedBatch}
                                         onChange={(e) => setSelectedBatch(e.target.value)}
-                                        disabled={!semname || isFetchingBatches}
+                                        disabled={!sectorReady || isFetchingBatches || fetchedBatches.length === 0}
                                         className="w-full appearance-none px-3 py-2 bg-white/5 border border-white/20 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                                     >
                                         <option value="" disabled className="bg-[#0A1B3A] text-gray-400">
-                                            {isFetchingBatches ? "Loading..." : semname ? "Select a Batch..." : "Select Semester First"}
+                                            {isFetchingBatches ? "Loading..." : sectorReady ? "Select a Batch..." : "Select Sector First"}
                                         </option>
                                         {fetchedBatches.map((batch) => (
                                             <option key={batch} value={batch} className="bg-[#0A1B3A] text-white">
@@ -287,7 +311,41 @@ const BatchWiseReport = () => {
                                 </div>
                             </div>
 
-                            {/* 4. Download Buttons */}
+                            {/* 4. Date Selection */}
+                            <div className="space-y-1.5">
+                                <label htmlFor="date" className="flex items-center gap-2 text-sm font-semibold text-gray-300">
+                                    <Calendar size={16}/> Date
+                                </label>
+                                <input
+                                    type="date"
+                                    id="date"
+                                    value={date}
+                                    onChange={(e) => setDate(e.target.value)}
+                                    className="w-full px-3 py-2 bg-white/5 border border-white/20 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 transition-all"
+                                />
+                            </div>
+
+                            {/* 5. Session Selection */}
+                            <div className="space-y-1.5">
+                                <label className="flex items-center gap-2 text-sm font-semibold text-gray-300">
+                                    <Clock size={16} /> Session
+                                </label>
+                                <div className="grid grid-cols-2 gap-3">
+                                    {[['FN', 'Forenoon (FN)'], ['AN', 'Afternoon (AN)']].map(([code, label]) => (
+                                        <button
+                                            key={code}
+                                            type="button"
+                                            onClick={() => setSession(code)}
+                                            aria-pressed={session === code}
+                                            className={`p-2 rounded-lg text-sm font-semibold transition-all border border-transparent ${session === code ? 'bg-blue-600 text-white shadow-lg' : 'bg-white/5 text-gray-300 hover:bg-white/10 border-white/10'}`}
+                                        >
+                                            {label}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+
+                            {/* 6. Download Buttons */}
                             <div className="space-y-3 pt-4 border-t border-white/10">
                                 <label className="block text-sm font-semibold text-gray-300 text-center">
                                     Format
@@ -296,7 +354,7 @@ const BatchWiseReport = () => {
                                     <button
                                         type="button"
                                         onClick={() => handleDownload('pdf')}
-                                        disabled={isLoading || !selectedBatch || !date || !semname}
+                                        disabled={isLoading || !semname || !sectorReady || !selectedBatch || !date || !session}
                                         className="group w-full flex items-center justify-center gap-2 px-3 py-2 bg-blue-600 text-white font-semibold rounded-xl shadow-lg hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-[#0A1B3A] focus:ring-blue-500 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed transform hover:scale-105 text-sm"
                                     >
                                         <FileText size={16} />
@@ -305,7 +363,7 @@ const BatchWiseReport = () => {
                                     <button
                                         type="button"
                                         onClick={() => handleDownload('excel')}
-                                        disabled={isLoading || !selectedBatch || !date || !semname}
+                                        disabled={isLoading || !semname || !sectorReady || !selectedBatch || !date || !session}
                                         className="group w-full flex items-center justify-center gap-2 px-3 py-2 bg-purple-600 text-white font-semibold rounded-xl shadow-lg hover:bg-purple-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-[#0A1B3A] focus:ring-purple-500 transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed transform hover:scale-105 text-sm"
                                     >
                                         <FileSpreadsheet size={16} />

@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FileSpreadsheet, Download, Calendar, GraduationCap, ChevronDown } from 'lucide-react';
-// Removed react-day-picker imports
-import { format } from 'date-fns';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { saveBlob, todayString, firstOfMonthString } from '../../utils/downloadFile';
 
 const SpinnerOverlay = ({ isLoading }) => {
     if (!isLoading) return null;
@@ -43,7 +43,6 @@ const MonthlyReport = () => {
 
     // Constants
     const semesters = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
-    const backendUrl = import.meta.env.VITE_BASE_URL;
 
     useEffect(() => {
         if (!user) {
@@ -51,12 +50,9 @@ const MonthlyReport = () => {
             return;
         }
 
-        // Set default dates strings (YYYY-MM-DD)
-        const today = new Date();
-        const firstDayOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
-        
-        setToDate(today.toISOString().split('T')[0]);
-        setFromDate(firstDayOfMonth.toISOString().split('T')[0]);
+        // Default dates (YYYY-MM-DD, local calendar date)
+        setToDate(todayString());
+        setFromDate(firstOfMonthString());
         
         setTimeout(() => setAnimate(true), 100);
     }, [user, navigate]);
@@ -82,50 +78,12 @@ const MonthlyReport = () => {
         setIsLoading(true);
 
         try {
-            // Inputs are already YYYY-MM-DD, no formatting needed for API params
-            const params = new URLSearchParams({ 
-                semname: semname,
-                from: fromDate, 
-                to: toDate 
-            });
-            
-            const url = `${backendUrl}/api/admin/monthly-attendance-report-excel?${params.toString()}`;
-
-            const response = await fetch(url, { 
-                method: 'GET',
-                credentials: "include"
-            });
-
-            if (response.status === 401 || response.status === 403) {
-                logout();
-                return;
-            }
-
-            if (!response.ok) {
-                throw new Error(`Download failed. No records found.`);
-            }
-
-            const blob = await response.blob();
-            const blobUrl = URL.createObjectURL(blob);
-            
-            // Format filename date for readability (DD-MM-YYYY)
-            const fDate = new Date(fromDate);
-            const tDate = new Date(toDate);
-            const filename = `CDC-MonthlyReport_${semname}_${format(fDate, 'dd-MM-yyyy')}_to_${format(tDate, 'dd-MM-yyyy')}.xlsx`;
-            
-            const a = document.createElement("a");
-            a.href = blobUrl;
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            
-            a.remove();
-            URL.revokeObjectURL(blobUrl);
-
+            // GET /api/admin/monthly-attendance-report-excel?semname&from&to  (inputs are already YYYY-MM-DD; no sector/batch/session)
+            const { blob, filename } = await sectorAdminApi.downloadMonthlyAttendanceReport({ semname, from: fromDate, to: toDate });
+            saveBlob(blob, filename);
             showToast(`✅ Excel report downloaded successfully.`, 'success');
-
         } catch (error) {
-            console.error("Download Error:", error);
+            if (error.status === 401) { logout(); return; }
             showToast(`❌ ${error.message}`, 'error');
         } finally {
             setIsLoading(false);

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
     Calendar, Clock, Terminal, Cloud, Database, Coffee, MapPin, 
@@ -8,6 +8,8 @@ import {
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
 import Loader from '../../components/Loader';
+import { formatContext, contextKey, sectorKey } from '../../utils/contextLabel';
+import { useStudentSectors } from '../../hooks/useStudentSectors';
 
 const API_URL = import.meta.env.VITE_BASE_URL;
 
@@ -53,7 +55,7 @@ const SUBJECT_STYLES = {
 // Helper to determine subject theme
 const getSubjectTheme = (subjectName) => {
     if (!subjectName) return SUBJECT_STYLES['DEFAULT'];
-    const lower = subjectName.toLowerCase();
+    const lower = String(subjectName).toLowerCase();
     
     if (lower.includes('competitive') || lower.includes('cdc001')) return SUBJECT_STYLES['CP'];
     if (lower.includes('cloud') || lower.includes('aws')) return SUBJECT_STYLES['AWS'];
@@ -63,6 +65,53 @@ const getSubjectTheme = (subjectName) => {
     return SUBJECT_STYLES['DEFAULT'];
 };
 
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const toText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+
+
+// "09:30" -> minutes since midnight, or null when unparsable
+// Afternoon (AN) periods can come as "02:00" meaning 14:00, so a morning-looking time in an AN period is shifted by 12h.
+const toMinutes = (value, session) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(toText(value));
+    if (!m) return null;
+    const minutes = Number(m[1]) * 60 + Number(m[2]);
+    return toText(session).toUpperCase() === 'AN' && minutes < 12 * 60 ? minutes + 12 * 60 : minutes;
+};
+
+// faculty is an array of { id, name }; tolerate nulls and plain strings
+const formatFaculty = (faculty) => {
+    const names = (Array.isArray(faculty) ? faculty : [])
+        .map((f) => (typeof f === 'string' ? f.trim() : toText(f?.name)))
+        .filter(Boolean);
+    return names.length > 0 ? names.join(', ') : 'N/A';
+};
+
+// Build { dayKey(lowercase): periods[] } from one timetable context's weekSchedule
+const buildScheduleMap = (timetable, fallbackSem) => {
+    const map = {};
+    // Periods do not repeat sem/sector/batch, so every period inherits its timetable's context
+    const context = { sem: toText(timetable?.sem) || toText(fallbackSem), sector: toText(timetable?.sector), batch: toText(timetable?.batch) };
+    const label = formatContext(context);
+    (Array.isArray(timetable?.weekSchedule) ? timetable.weekSchedule : []).filter(isPlainObject).forEach((dayObj) => {
+        const dayKey = toText(dayObj.day).toLowerCase();
+        if (!dayKey) return;
+        const periods = (Array.isArray(dayObj.periods) ? dayObj.periods : []).filter(isPlainObject).map((p) => ({
+            startTime: toText(p.startTime),
+            endTime: toText(p.endTime),
+            startMin: toMinutes(p.startTime, p.session),
+            endMin: toMinutes(p.endTime, p.session),
+            subject: toText(p.subject),
+            room: toText(p.roomNo) || 'N/A',
+            faculty: formatFaculty(p.faculty),
+            ...context,
+            contextLabel: label
+        }));
+        map[dayKey] = [...(map[dayKey] || []), ...periods];
+    });
+    Object.values(map).forEach((periods) => periods.sort((a, b) => (a.startMin ?? Infinity) - (b.startMin ?? Infinity)));
+    return map;
+};
+
 const TimetablePage = () => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -70,15 +119,13 @@ const TimetablePage = () => {
   const [animate, setAnimate] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   
-  // Data State
-  const [scheduleMap, setScheduleMap] = useState({});
-  const [userBatch, setUserBatch] = useState('');
-  const [semester, setSemester] = useState('');
+  // Data State: [{ sem, sector, batch, weekSchedule }] exactly as returned by the backend
+  const [timetables, setTimetables] = useState([]);
+  const [selectedContextKey, setSelectedContextKey] = useState(null);
+  const [responseSem, setResponseSem] = useState('');
+  const [studentBatches, setStudentBatches] = useState([]);
   const [apiMessage, setApiMessage] = useState(''); 
 
-  // UI State
-  const [todaySchedule, setTodaySchedule] = useState(null);
-  const [upcomingSchedule, setUpcomingSchedule] = useState([]);
   const [currentPage, setCurrentPage] = useState(0); 
 
   // --- Fetch Data ---
@@ -87,9 +134,8 @@ const TimetablePage = () => {
 
     const fetchTimetableData = async () => {
         try {
-            // Modified: Wait for both the API call AND a 2.5 second timer
-            const [_, response] = await Promise.all([
-                new Promise(resolve => setTimeout(resolve, 1000)), // Minimum 2.5s delay
+            const [, response] = await Promise.all([
+                new Promise(resolve => setTimeout(resolve, 1000)),
                 fetch(`${API_URL}/api/student/get-timetable-data`, {
                     method: 'GET',
                     headers: { 'Content-Type': 'application/json' },
@@ -97,44 +143,34 @@ const TimetablePage = () => {
                 })
             ]);
 
+            let body = null;
+            try { body = await response.json(); } catch { /* non-JSON body */ }
+
             if (response.status === 401 || response.status === 403) {
                 logout();
                 return;
             }
 
-            const rawData = await response.json();
-            
-            if (rawData.message) {
-                setApiMessage(rawData.message);
-                setScheduleMap({}); 
-                return; 
-            }
-
-            // Handle both Array response and Object response
-            const data = Array.isArray(rawData) ? rawData[0] : rawData;
-
-            if (data && data.weekSchedule) {
-                setUserBatch(data.batch || 'N/A');
-                setSemester(data.sem || 'N/A');
-
-                const map = {};
-                if (Array.isArray(data.weekSchedule)) {
-                    data.weekSchedule.forEach(dayObj => {
-                        map[dayObj.day] = dayObj.periods.map(p => ({
-                            time: `${p.startTime} - ${p.endTime}`,
-                            subject: p.subject,
-                            room: p.roomNo,
-                            // FIX: Filter out null values from faculty array before mapping
-                            faculty: (p.faculty && Array.isArray(p.faculty))
-                                ? p.faculty.filter(f => f !== null).map(f => f.name).join(', ') 
-                                : 'N/A'
-                        }));
-                    });
+            if (!response.ok) {
+                const backendMessage = [body?.error, body?.message].find((m) => typeof m === 'string' && m.trim());
+                if (backendMessage && /re-?login/i.test(backendMessage)) {
+                    logout();
+                    return;
                 }
-                setScheduleMap(map);
-            } else {
-                setScheduleMap({});
+                setApiMessage(backendMessage || `Failed to load timetable (status ${response.status}).`);
+                return;
             }
+
+            if (!isPlainObject(body)) {
+                console.error('Timetable: unexpected response shape', body);
+                setApiMessage("Received an unexpected response from the server.");
+                return;
+            }
+
+            setTimetables(Array.isArray(body.timetables) ? body.timetables.filter(isPlainObject) : []);
+            setResponseSem(toText(body.sem));
+            setStudentBatches(isPlainObject(body.student) && Array.isArray(body.student.batches) ? body.student.batches.filter(isPlainObject) : []);
+            if (typeof body.message === 'string') setApiMessage(body.message);
 
         } catch (error) {
             console.error("Timetable fetch error:", error);
@@ -148,59 +184,76 @@ const TimetablePage = () => {
     fetchTimetableData();
   }, [user, navigate, logout]);
 
-  // --- Generate Schedule Logic ---
-  useEffect(() => {
-    const allDates = [];
-    let currentDate = new Date();
-    
-    // Add Today + Next 12 days
-    for(let i=0; i<13; i++) {
-        allDates.push(new Date(currentDate));
-        currentDate.setDate(currentDate.getDate() + 1);
-    }
+  // Sector nav comes from student.batches (when returned) plus the sectors that actually have a timetable
+  const sectorAssignments = useMemo(() => [...studentBatches, ...timetables], [studentBatches, timetables]);
+  const { activeSector, activeKey, navVisible } = useStudentSectors(sectorAssignments);
 
-    const processedData = allDates.map((date, index) => {
+  // Only the selected sector's timetable is used; sectors are never merged.
+  const sectorTimetables = useMemo(
+    () => timetables.filter((t) => sectorKey(t.sector) === activeKey),
+    [timetables, activeKey]
+  );
+  const activeTimetable = useMemo(
+    () => sectorTimetables.find((t) => contextKey(t) === selectedContextKey) || sectorTimetables[0] || null,
+    [sectorTimetables, selectedContextKey]
+  );
+  const scheduleMap = useMemo(() => buildScheduleMap(activeTimetable, responseSem), [activeTimetable, responseSem]);
+  const semester = toText(activeTimetable?.sem) || responseSem || 'N/A';
+  const userBatch = toText(activeTimetable?.batch) || 'N/A';
+  const userSector = activeSector?.label || 'N/A';
+
+  // --- Generate Schedule Logic: today + next 12 days ---
+  const processedDays = useMemo(() => {
+    const now = new Date();
+    const nowMin = now.getHours() * 60 + now.getMinutes();
+
+    return Array.from({ length: 13 }, (_, index) => {
+        const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() + index);
         const dayName = date.toLocaleDateString('en-US', { weekday: 'long' });
         const isToday = index === 0;
+        const dailyClasses = scheduleMap[dayName.toLowerCase()] || [];
 
-        const dailyClasses = scheduleMap[dayName] || [];
-        const primaryClass = dailyClasses.length > 0 ? dailyClasses[0] : null;
-        
-        let theme = SUBJECT_STYLES['DEFAULT'];
-        let displayTitle = primaryClass?.subject || 'Free';
+        let primaryClass = dailyClasses[0] || null;
+        let badge = 'Up Next';
+        let noMoreClasses = false;
 
-        if (primaryClass) {
-            theme = getSubjectTheme(primaryClass.subject);
-            // Use the theme's full title if available, otherwise fallback to subject code
-            displayTitle = theme.fullTitle === 'Course Session' ? primaryClass.subject : theme.fullTitle;
+        if (isToday && dailyClasses.length > 0) {
+            // Today: the period in progress, else the next one that hasn't started
+            const ongoing = dailyClasses.find((p) => p.startMin !== null && p.endMin !== null && p.startMin <= nowMin && nowMin < p.endMin);
+            const upcoming = dailyClasses.find((p) => p.startMin !== null && p.startMin > nowMin);
+            const hasTimes = dailyClasses.some((p) => p.startMin !== null);
+            if (ongoing) { primaryClass = ongoing; badge = 'Happening Now'; }
+            else if (upcoming) { primaryClass = upcoming; }
+            else if (hasTimes) { primaryClass = null; noMoreClasses = true; }
         }
 
-        return { 
-            dateObj: date,
-            dayName: dayName,
-            hasClass: !!primaryClass,
-            classInfo: primaryClass ? {
+        let classInfo = null;
+        if (primaryClass) {
+            const theme = getSubjectTheme(primaryClass.subject);
+            classInfo = {
                 ...primaryClass,
                 ...theme,
-                displayTitle: displayTitle
-            } : null,
-            isToday 
-        };
-    });
+                displayTitle: theme.fullTitle === 'Course Session' ? (primaryClass.subject || theme.fullTitle) : theme.fullTitle,
+                moreCount: Math.max(dailyClasses.length - 1, 0)
+            };
+        }
 
-    setTodaySchedule(processedData[0]); 
-    setUpcomingSchedule(processedData.slice(1)); 
-  }, [scheduleMap, isLoading]);
+        return { dateObj: date, dayName, hasClass: !!classInfo, classInfo, isToday, badge, noMoreClasses };
+    });
+  }, [scheduleMap]);
+
+  const todaySchedule = processedDays[0];
+  const upcomingSchedule = processedDays.slice(1);
 
   const ITEMS_PER_PAGE = 6; 
   const currentViewSchedule = upcomingSchedule.slice(currentPage * ITEMS_PER_PAGE, (currentPage + 1) * ITEMS_PER_PAGE);
-  const isTimetableEmpty = Object.keys(scheduleMap).length === 0;
+  const isTimetableEmpty = !activeTimetable || Object.keys(scheduleMap).length === 0;
 
   if (isLoading) return <Loader />;
   if (!user) return null;
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#071225] via-[#0A1B3A] to-[#071225] text-white font-sans pb-32 relative overflow-hidden selection:bg-blue-500/30">
+    <div className={`min-h-screen bg-gradient-to-br from-[#071225] via-[#0A1B3A] to-[#071225] text-white font-sans ${navVisible ? 'pb-48' : 'pb-32'} relative overflow-hidden selection:bg-blue-500/30`}>
       
       {/* Header Container */}
       <div className="relative px-6 sm:px-8 pt-4 pb-6 z-50">
@@ -228,12 +281,39 @@ const TimetablePage = () => {
                         <span className="text-xs md:text-sm font-bold text-white">{semester}</span>
                     </div>
                     <div className="bg-[#0F172A] border border-white/10 px-4 py-2 rounded-xl shadow-lg flex items-center gap-2">
+                        <span className="text-[10px] md:text-xs text-slate-400 font-bold uppercase tracking-wider">Sector</span>
+                        <span className="text-xs md:text-sm font-bold text-white">{userSector}</span>
+                    </div>
+                    <div className="bg-[#0F172A] border border-white/10 px-4 py-2 rounded-xl shadow-lg flex items-center gap-2">
                         <span className="text-[10px] md:text-xs text-slate-400 font-bold uppercase tracking-wider">Batch</span>
                         <span className="text-xs md:text-sm font-bold text-white">{userBatch}</span>
                     </div>
                 </div>
             )}
         </div>
+
+        {sectorTimetables.length > 1 && (
+            <div className="flex flex-wrap gap-2 mb-8">
+                {sectorTimetables.map((t, i) => {
+                    const isActive = t === activeTimetable;
+                    return (
+                        <button
+                            key={`${contextKey(t)}-${i}`}
+                            type="button"
+                            onClick={() => { setSelectedContextKey(contextKey(t)); setCurrentPage(0); }}
+                            aria-pressed={isActive}
+                            className={`px-3 py-1 rounded-full text-xs font-bold tracking-wide border transition-colors ${
+                                isActive
+                                    ? 'bg-blue-600/20 border-blue-500/30 text-blue-300'
+                                    : 'bg-white/5 border-white/10 text-slate-400 hover:text-white hover:bg-white/10'
+                            }`}
+                        >
+                            Batch {toText(t.batch) || '-'}
+                        </button>
+                    );
+                })}
+            </div>
+        )}
 
         {/* --- MAIN CONTENT AREA --- */}
         {isTimetableEmpty ? (
@@ -245,7 +325,9 @@ const TimetablePage = () => {
                     </div>
                     <h3 className="text-xl md:text-2xl font-black text-white mb-3">No Schedule Found</h3>
                     <p className="text-slate-400 text-sm md:text-base font-medium leading-relaxed">
-                        {apiMessage || "We couldn't find any timetable data for your current session."}
+                        {apiMessage || (activeSector && !activeTimetable
+                            ? `No timetable available for ${activeSector.label}`
+                            : "We couldn't find any timetable data for your current session.")}
                     </p>
                 </div>
             </div>
@@ -279,8 +361,13 @@ const TimetablePage = () => {
 
                                     <div>
                                         <span className={`inline-block px-3 py-1 rounded-full bg-white/5 font-bold text-[10px] uppercase tracking-widest border border-white/10 mb-2 shadow-sm ${todaySchedule.classInfo.textColor}`}>
-                                            Happening Now
+                                            {todaySchedule.badge}
                                         </span>
+                                        {todaySchedule.classInfo.contextLabel && (
+                                            <span className="inline-block ml-2 px-3 py-1 rounded-full bg-blue-500/10 text-blue-300 font-bold text-[10px] uppercase tracking-widest border border-blue-500/20 mb-2 shadow-sm">
+                                                {todaySchedule.classInfo.contextLabel}
+                                            </span>
+                                        )}
                                         <h3 className="text-2xl md:text-4xl font-black text-white leading-tight break-words">
                                             {todaySchedule.classInfo.displayTitle}
                                         </h3>
@@ -295,12 +382,13 @@ const TimetablePage = () => {
                                     <div className="flex items-center gap-3">
                                         <Clock className={`w-5 h-5 md:w-6 md:h-6 ${todaySchedule.classInfo.textColor}`} />
                                         <span className="text-2xl md:text-3xl font-bold text-white tracking-tight">
-                                            {todaySchedule.classInfo.time.split(' - ')[0]}
+                                            {todaySchedule.classInfo.startTime || '--:--'}
                                         </span>
                                     </div>
                                     <div className="flex items-center gap-2 text-slate-300 text-xs md:text-sm font-bold bg-white/5 px-3 py-1 rounded-lg border border-white/5">
                                         <MapPin size={14} />
                                         <span>Room {todaySchedule.classInfo.room}</span>
+                                        {todaySchedule.classInfo.moreCount > 0 && <span className="text-slate-400">· +{todaySchedule.classInfo.moreCount} more</span>}
                                     </div>
                                 </div>
                             </div>
@@ -310,7 +398,7 @@ const TimetablePage = () => {
                             <div className="w-16 h-16 bg-white/5 rounded-full flex items-center justify-center mx-auto mb-4 border border-white/10">
                                 <CalendarDays className="text-slate-500" size={24} />
                             </div>
-                            <h3 className="text-xl font-bold text-white">No classes today</h3>
+                            <h3 className="text-xl font-bold text-white">{todaySchedule?.noMoreClasses ? 'No more classes today' : 'No classes today'}</h3>
                             <p className="text-slate-500 text-sm mt-1">Take a break and recharge!</p>
                         </div>
                     )}
@@ -364,18 +452,23 @@ const TimetablePage = () => {
                                                 {item.classInfo.displayTitle}
                                             </h4>
                                             
-                                            <p className="text-xs font-bold mb-5 flex items-center gap-2 text-slate-400">
+                                            <p className="text-xs font-bold mb-2 flex items-center gap-2 text-slate-400">
                                                 <User size={12} />
                                                 {item.classInfo.faculty || 'N/A'}
                                             </p>
+                                            {item.classInfo.contextLabel && (
+                                                <span className="inline-block mb-4 px-2.5 py-0.5 rounded-full bg-blue-500/10 text-blue-300 font-bold text-[9px] uppercase tracking-widest border border-blue-500/20">
+                                                    {item.classInfo.contextLabel}
+                                                </span>
+                                            )}
                                             
                                             <div className="flex items-center justify-between pt-4 border-t border-white/5">
                                                 <div className="flex items-center gap-2 text-slate-400 font-bold text-xs">
                                                     <Clock size={12} strokeWidth={2.5}/>
-                                                    {item.classInfo.time.split(' - ')[0]}
+                                                    {item.classInfo.startTime || '--:--'}{item.classInfo.endTime ? ` – ${item.classInfo.endTime}` : ''}
                                                 </div>
                                                 <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/20 border border-white/5 text-xs font-bold text-slate-400">
-                                                    <MapPin size={12} strokeWidth={2.5}/> {item.classInfo.room}
+                                                    <MapPin size={12} strokeWidth={2.5}/> {item.classInfo.room}{item.classInfo.moreCount > 0 ? ` · +${item.classInfo.moreCount}` : ''}
                                                 </div>
                                             </div>
                                         </>
@@ -397,7 +490,7 @@ const TimetablePage = () => {
 
       {/* --- PAGINATION (Floating) --- */}
       {!isTimetableEmpty && (
-        <div className="fixed bottom-6 left-0 right-0 z-40 px-6 pointer-events-none flex justify-center">
+        <div className={`fixed ${navVisible ? 'bottom-28' : 'bottom-6'} left-0 right-0 z-40 px-6 pointer-events-none flex justify-center`}>
             <div className="bg-[#0F172A]/80 backdrop-blur-xl border border-white/10 shadow-2xl rounded-full p-1.5 flex items-center gap-2 pointer-events-auto ring-1 ring-white/5">
                 <button 
                     onClick={() => setCurrentPage(0)}

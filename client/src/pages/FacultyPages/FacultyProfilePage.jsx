@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     Mail, Lock, X, Eye, EyeOff,
@@ -9,31 +9,13 @@ import {
 import Header from '../../components/Header';
 import Loader from '../../components/Loader';
 import { useAuth } from '../../context/AuthContext';
+import { useFacultySectors, useFacultySectorState } from '../../hooks/useFacultySectors';
 
 const backendUrl = import.meta.env.VITE_BASE_URL;
 
-// --- 1. HELPER: Group Subjects ---
-const groupSubjectsBySemester = (rawSubjects) => {
-    const grouped = {};
-    if (rawSubjects && Array.isArray(rawSubjects)) {
-        rawSubjects.forEach(str => {
-            const parts = str.split(':'); 
-            if (parts.length === 2) {
-                const [semBatchInfo, subjectCode] = parts;
-                const subParts = semBatchInfo.split(',');
-                if (subParts.length === 2) {
-                    const [sem, batch] = subParts;
-                    if (!grouped[sem]) grouped[sem] = {};
-                    if (!grouped[sem][subjectCode]) grouped[sem][subjectCode] = [];
-                    if (!grouped[sem][subjectCode].includes(batch)) {
-                        grouped[sem][subjectCode].push(batch);
-                    }
-                }
-            }
-        });
-    }
-    return grouped;
-};
+// --- 1. HELPERS ---
+const toText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+const EMPTY_ASSIGNMENTS = [];
 
 // --- 2. UI SUB-COMPONENTS ---
 
@@ -61,37 +43,29 @@ const ProfileDetailCard = ({ icon, label, value, variant = 'default' }) => {
     );
 };
 
-const SubjectCard = ({ subjectCode, batches }) => (
-    <div className="bg-white/80 backdrop-blur-md rounded-2xl p-6 shadow-lg border border-white/50 hover:shadow-xl hover:-translate-y-1 transition-all duration-300 group">
-        <div className="flex items-start justify-between mb-4">
-            <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition-colors">
-                    <BookOpen size={20} />
-                </div>
-                <div>
-                    <h4 className="text-lg font-bold text-gray-800 tracking-tight group-hover:text-indigo-600 transition-colors">{subjectCode}</h4>
-                    <p className="text-xs text-gray-500 font-medium">Course Code</p>
-                </div>
+// subjects_assigned is a plain list of subject names
+const SubjectCard = ({ subject }) => (
+    <div className="bg-white/80 backdrop-blur-md rounded-2xl p-5 shadow-lg border border-white/50 hover:shadow-xl hover:-translate-y-1 transition-all duration-300 group">
+        <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition-colors flex-shrink-0">
+                <BookOpen size={20} />
             </div>
-            <div className="bg-indigo-50 text-indigo-700 text-xs font-bold px-3 py-1 rounded-full border border-indigo-100">
-                {batches.length} {batches.length === 1 ? 'Batch' : 'Batches'}
-            </div>
+            <h4 className="text-base font-bold text-gray-800 tracking-tight group-hover:text-indigo-600 transition-colors break-words min-w-0">{subject}</h4>
         </div>
-        
-        <div className="border-t border-gray-100 pt-3">
-            <p className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-2 flex items-center gap-1">
-                <Layers size={10} /> Assigned Batches
-            </p>
-            <div className="flex flex-wrap gap-2">
-                {batches.map((batch, idx) => (
-                    <span 
-                        key={idx} 
-                        className="px-3 py-1.5 bg-gray-50 text-gray-600 text-xs font-bold rounded-lg border border-gray-200 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 transition-all cursor-default"
-                    >
-                        {batch}
-                    </span>
-                ))}
-            </div>
+    </div>
+);
+
+// One sector inside a semester: sector label + its batches
+const SectorBatchCard = ({ sector, isActive }) => (
+    <div className={`bg-white/80 backdrop-blur-md rounded-2xl p-5 shadow-lg border transition-all duration-300 ${isActive ? 'border-indigo-300 ring-2 ring-indigo-200' : 'border-white/50'}`}>
+        <div className="flex items-center justify-between mb-3">
+            <span className="px-3 py-1 rounded-full bg-gradient-to-r from-indigo-500/15 to-violet-500/10 border border-indigo-200 text-indigo-700 text-xs font-black tracking-[0.2em]">{sector.label}</span>
+            <span className="text-xs font-bold text-gray-400">{sector.batches.length} {sector.batches.length === 1 ? 'Batch' : 'Batches'}</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+            {sector.batches.length > 0 ? sector.batches.map((batch) => (
+                <span key={batch} className="px-3 py-1.5 bg-gray-50 text-gray-600 text-xs font-bold rounded-lg border border-gray-200">{batch}</span>
+            )) : <span className="text-xs text-gray-400 font-medium">No batches listed</span>}
         </div>
     </div>
 );
@@ -208,7 +182,7 @@ const ChangePasswordModal = ({ isOpen, onClose, username }) => {
                 navigate('/', { replace: true });
             }, 2000);
 
-        } catch (err) {
+        } catch {
             setApiMessage({ type: 'error', text: 'Network error occurred.' });
             setIsLoading(false);
         }
@@ -289,12 +263,12 @@ const ChangePasswordModal = ({ isOpen, onClose, username }) => {
 // --- MAIN PAGE COMPONENT ---
 
 const FacultyProfilePage = () => {
-    const { user, logout } = useAuth();
+    const { user } = useAuth();
     const navigate = useNavigate();
+    const state = useFacultySectorState();
+    // Profile shows every assignment; the active sector is only highlighted (never used to hide anything)
+    const { activeKey, navVisible } = useFacultySectors(EMPTY_ASSIGNMENTS);
 
-    const [facultyData, setFacultyData] = useState(null);
-    const [groupedSubjects, setGroupedSubjects] = useState({});
-    const [loading, setLoading] = useState(true);
     const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
     const [animate, setAnimate] = useState(false);
 
@@ -304,52 +278,47 @@ const FacultyProfilePage = () => {
     }, []);
 
     useEffect(() => {
-        if (!user) { navigate('/'); return; }
+        if (!user) navigate('/');
+    }, [user, navigate]);
 
-        const fetchProfileData = async () => {
-            try {
-                const response = await fetch(`${backendUrl}/api/faculty/get-profile-data`, {
-                    method: 'GET',
-                    headers: { 'Content-Type': 'application/json' },
-                    credentials: "include",
-                });
+    const profile = state?.profile;
+    const faculty = profile?.faculty;
 
-                if (response.status === 401 || response.status === 403) { logout(); return; }
-                if (!response.ok) throw new Error("Failed to fetch profile");
-
-                const data = await response.json();
-                
-                if (data.faculty) {
-                    setFacultyData({
-                        name: data.faculty.name,
-                        facultyId: data.faculty.facultyid,
-                        email: data.faculty.email,
-                        profilePhoto: `https://ui-avatars.com/api/?name=${data.faculty.name.replace(/ /g, '+')}&background=0EA5E9&color=fff&bold=true&size=256`,
-                    });
-
-                    const grouped = groupSubjectsBySemester(data.faculty.subjects_assigned);
-                    setGroupedSubjects(grouped);
-                }
-            } catch (err) {
-                console.error("Fetch profile error:", err);
-            } finally {
-                setLoading(false);
-            }
+    const facultyData = useMemo(() => {
+        if (!faculty) return null;
+        const name = toText(faculty.name);
+        const facultyId = toText(faculty.facultyid);
+        return {
+            name,
+            facultyId,
+            email: toText(faculty.email),
+            profilePhoto: `https://ui-avatars.com/api/?name=${encodeURIComponent(name || facultyId || 'Faculty')}&background=0EA5E9&color=fff&bold=true&size=256`,
+            subjects: [...new Set((Array.isArray(faculty.subjects_assigned) ? faculty.subjects_assigned : []).map(toText).filter(Boolean))]
         };
-        fetchProfileData();
-    }, [user, navigate, logout]);
+    }, [faculty]);
 
-    // Use Custom Loader
-    if (loading) {
+    const semesterTree = state?.batchStructure?.tree ?? [];
+
+    if (!profile || profile.status === 'idle' || profile.status === 'loading') {
         return <Loader />;
     }
 
-    if (!facultyData) return null;
-
-    const sortedSemesters = Object.keys(groupedSubjects).sort().reverse();
+    if (profile.status === 'error' || !facultyData) {
+        return (
+            <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] p-4">
+                <div className="bg-white p-8 rounded-2xl shadow-xl text-center max-w-md">
+                    <h2 className="text-xl font-bold text-gray-900 mb-2">Something went wrong</h2>
+                    <p className="text-gray-600 mb-6">{profile.error || "Couldn't load your profile."}</p>
+                    <button onClick={state.reloadProfile} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium">
+                        Try Again
+                    </button>
+                </div>
+            </div>
+        );
+    }
 
     return (
-        <div className="min-h-screen text-gray-800 font-sans bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] overflow-x-hidden">
+        <div className={`min-h-screen text-gray-800 font-sans bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] overflow-x-hidden ${navVisible ? 'pb-24' : ''}`}>
             
             {/* --- HEADER SECTION --- */}
             {/* FIX: Increased z-index to z-30 and removed 'overflow-hidden' from parent */}
@@ -373,7 +342,7 @@ const FacultyProfilePage = () => {
                             </div>
                             <div className="text-center lg:text-left space-y-4">
                                 <div>
-                                    <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold mb-2">{facultyData.name}</h1>
+                                    <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold mb-2">{facultyData.name || facultyData.facultyId}</h1>
                                     <div className="flex items-center justify-center lg:justify-start gap-2 mb-4">
                                         <Briefcase className="w-5 h-5 text-blue-300" />
                                         <p className="text-blue-300 font-medium text-lg">Faculty Member</p>
@@ -381,14 +350,18 @@ const FacultyProfilePage = () => {
                                 </div>
                                 
                                 <div className="flex flex-wrap justify-center lg:justify-start gap-4">
-                                    <div className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
-                                        <User className="w-4 h-4" />
-                                        <span className="text-sm font-medium">{facultyData.facultyId}</span>
-                                    </div>
-                                    <div className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
-                                        <Mail className="w-4 h-4" />
-                                        <span className="text-sm font-medium">{facultyData.email}</span>
-                                    </div>
+                                    {facultyData.facultyId && (
+                                        <div className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
+                                            <User className="w-4 h-4" />
+                                            <span className="text-sm font-medium">{facultyData.facultyId}</span>
+                                        </div>
+                                    )}
+                                    {facultyData.email && (
+                                        <div className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
+                                            <Mail className="w-4 h-4" />
+                                            <span className="text-sm font-medium">{facultyData.email}</span>
+                                        </div>
+                                    )}
                                 </div>
 
                                 <div className="pt-2 flex justify-center lg:justify-start">
@@ -417,43 +390,62 @@ const FacultyProfilePage = () => {
                             <h2 className="text-3xl font-bold text-gray-800">Personal Information</h2>
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            <ProfileDetailCard icon={<User />} label="Full Name" value={facultyData.name} variant="primary" />
-                            <ProfileDetailCard icon={<Users />} label="Faculty ID" value={facultyData.facultyId} />
-                            <ProfileDetailCard icon={<Mail />} label="Email Address" value={facultyData.email} />
+                            <ProfileDetailCard icon={<User />} label="Full Name" value={facultyData.name || 'N/A'} variant="primary" />
+                            <ProfileDetailCard icon={<Users />} label="Faculty ID" value={facultyData.facultyId || 'N/A'} />
+                            <ProfileDetailCard icon={<Mail />} label="Email Address" value={facultyData.email || 'N/A'} />
                         </div>
                     </section>
 
-                    {/* ACADEMIC ASSIGNMENTS SECTION */}
-                    <section>
+                    {/* BATCH ASSIGNMENTS: semester -> sector -> batches (all assignments, never filtered) */}
+                    <section className="mb-12">
                         <div className="mb-8 border-b border-gray-200 pb-4">
-                            <h2 className="text-3xl font-bold text-gray-800">Assigned Subjects</h2>
-                            <p className="text-gray-500 mt-1">Overview of your current teaching responsibilities.</p>
+                            <h2 className="text-3xl font-bold text-gray-800">Batch Assignments</h2>
+                            <p className="text-gray-500 mt-1">Your semesters, sectors and batches.</p>
                         </div>
-                        
-                        {sortedSemesters.length > 0 ? (
-                            sortedSemesters.map(sem => (
+
+                        {semesterTree.length > 0 ? (
+                            semesterTree.map(({ sem, sectors }) => (
                                 <div key={sem} className="mb-10">
                                     <div className="flex items-center gap-4 mb-6">
-                                        <div className="h-10 w-10 bg-indigo-600 rounded-xl flex items-center justify-center shadow-lg shadow-indigo-600/20">
+                                        <div className="h-10 min-w-[2.5rem] px-2 bg-indigo-600 rounded-xl flex items-center justify-center shadow-lg shadow-indigo-600/20">
                                             <span className="text-white font-bold text-lg">{sem}</span>
                                         </div>
                                         <h3 className="text-2xl font-bold text-gray-800">Semester {sem}</h3>
                                         <div className="flex-grow h-px bg-gray-200 ml-4"></div>
                                     </div>
-
                                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                                        {Object.entries(groupedSubjects[sem]).map(([code, batches]) => (
-                                            <SubjectCard key={code} subjectCode={code} batches={batches} />
+                                        {sectors.map((sector) => (
+                                            <SectorBatchCard key={sector.key} sector={sector} isActive={sector.key === activeKey} />
                                         ))}
                                     </div>
                                 </div>
                             ))
                         ) : (
                             <div className="bg-white rounded-2xl p-10 text-center shadow-sm border border-gray-200 border-dashed">
+                                <h3 className="text-gray-500 font-medium text-lg">No batch assignments found.</h3>
+                            </div>
+                        )}
+                    </section>
+
+                    {/* ASSIGNED SUBJECTS SECTION */}
+                    <section>
+                        <div className="mb-8 border-b border-gray-200 pb-4">
+                            <h2 className="text-3xl font-bold text-gray-800">Assigned Subjects</h2>
+                            <p className="text-gray-500 mt-1">Overview of your current teaching responsibilities.</p>
+                        </div>
+
+                        {facultyData.subjects.length > 0 ? (
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                                {facultyData.subjects.map((subject) => (
+                                    <SubjectCard key={subject} subject={subject} />
+                                ))}
+                            </div>
+                        ) : (
+                            <div className="bg-white rounded-2xl p-10 text-center shadow-sm border border-gray-200 border-dashed">
                                 <div className="bg-gray-100 w-16 h-16 rounded-full flex items-center justify-center mx-auto mb-4">
                                     <BookOpen className="text-gray-400 w-8 h-8" />
                                 </div>
-                                <h3 className="text-gray-500 font-medium text-lg">No assignments found.</h3>
+                                <h3 className="text-gray-500 font-medium text-lg">No subjects assigned.</h3>
                             </div>
                         )}
                     </section>

@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext';
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { getVisibleDays, sessionCountLabel } from '../../utils/timetableDisplay';
 
 // --- API CONFIGURATION ---
 const API_URL = import.meta.env.VITE_BASE_URL;
@@ -183,11 +185,11 @@ const TimetableSuccessModal = ({ isOpen, onClose, data }) => {
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            {weekSchedule.map((dayData, idx) => (
+                            {getVisibleDays(weekSchedule).map((dayData, idx) => (
                                 <div key={idx} className="border border-gray-200 rounded-xl overflow-hidden bg-slate-50/50">
                                     <div className="bg-slate-900 text-white py-2 px-4 text-center font-bold uppercase tracking-wider text-sm flex justify-between items-center">
                                         <span>{dayData.day}</span>
-                                        <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded text-white/80">{dayData.periods.length} Sessions</span>
+                                        <span className="text-[10px] bg-white/20 px-2 py-0.5 rounded text-white/80 uppercase">{sessionCountLabel(dayData.periods.length)}</span>
                                     </div>
                                     <div className="p-3 space-y-3">
                                         {dayData.periods.map((p, pIdx) => {
@@ -214,7 +216,7 @@ const TimetableSuccessModal = ({ isOpen, onClose, data }) => {
                                             )
                                         })}
                                         {dayData.periods.length === 0 && (
-                                            <div className="text-center py-6 text-xs text-gray-400 italic">No classes scheduled</div>
+                                            <div className="text-center py-6 text-xs text-gray-400 italic">No sessions scheduled</div>
                                         )}
                                     </div>
                                 </div>
@@ -249,13 +251,16 @@ const PreviewModal = ({ isOpen, onClose, onConfirm, schedule, config, facultyMap
                 </div>
 
                 <div className="flex-1 overflow-y-auto p-8 space-y-8 bg-[#F8FAFC]">
-                    {schedule.map((day) => day.periods.length > 0 && (
+                    {getVisibleDays(schedule).map((day) => (
                         <div key={day.day} className="flex gap-6">
                             <div className="w-16 flex flex-col items-center pt-2">
                                 <span className="text-sm font-black text-slate-400 uppercase tracking-widest">{day.day.substring(0,3)}</span>
                                 <div className="h-full w-0.5 bg-slate-200 mt-3 rounded-full"></div>
                             </div>
                             <div className="flex-1 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 pb-8">
+                                {day.periods.length === 0 && (
+                                    <div className="col-span-full py-4 text-xs text-gray-400 italic">No sessions scheduled</div>
+                                )}
                                 {day.periods.map((p, idx) => {
                                     const mapping = facultyMapping[p.data?.subject] || { primary: '', secondary: '' };
                                     const fac1 = dynamicOptions.faculty.find(f => f.id === mapping.primary);
@@ -378,12 +383,11 @@ const CreateTimetablePage = () => {
         const fetchFaculty = async () => {
             setLoadingResources(true);
             try {
-                const res = await fetch(`${API_URL}/api/admin/view-faculty`, { credentials: "include" });
-                if (res.status === 401 || res.status === 403) { logout(); return; }
-                const data = await res.json();
-                const mappedFaculty = Array.isArray(data) ? data.map(f => ({ id: f.facultyid, name: f.name })) : [];
+                // GET /api/admin/view-faculty -> { faculty: [{ facultyid, name, ... }] }
+                const data = await sectorAdminApi.getFaculty();
+                const mappedFaculty = Array.isArray(data.faculty) ? data.faculty.map(f => ({ id: f.facultyid, name: f.name })) : [];
                 setFacultyList(mappedFaculty);
-            } catch (err) { console.error(err); } 
+            } catch (err) { if (err.status === 401) { logout(); return; } console.error(err); } 
             finally { setLoadingResources(false); setTimeout(() => setAnimate(true), 100); }
         };
         fetchFaculty();
@@ -395,15 +399,14 @@ const CreateTimetablePage = () => {
         const fetchSemInfo = async () => {
             setLoadingResources(true);
             try {
-                const res = await fetch(`${API_URL}/api/get-sem-info/${config.sem}`, { credentials: "include" });
-                if (res.status === 401 || res.status === 403) { logout(); return; }
-                const json = await res.json();
+                // GET /api/get-sem-info?semname=<sem>
+                const json = await sectorAdminApi.getSemesterInfo(config.sem);
                 if (json.success && json.data) {
                     setBatchOptions(json.data.batches || []);
                     setCourseOptions(json.data.courses || []);
                     if (!json.data.batches.includes(config.batch)) setConfig(prev => ({ ...prev, batch: '' }));
                 }
-            } catch (err) { console.error(err); } 
+            } catch (err) { if (err.status === 401) { logout(); return; } console.error(err); } 
             finally { setLoadingResources(false); }
         };
         fetchSemInfo();
@@ -513,20 +516,18 @@ const CreateTimetablePage = () => {
         };
 
         try {
-            const response = await fetch(`${API_URL}/api/admin/createtimetable`, {
-                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), credentials: "include"
-            });
-            if (response.status === 401 || response.status === 403) { logout(); return; }
-            const result = await response.json();
-            if (response.ok) {
-                setIsDirty(false);
-                setShowPreview(false);
-                setBackendResponse(result);
-            } else {
-                setStatusModal({ isOpen: true, title: "Save Failed", message: result.message || "Unknown error", type: "error" });
-            }
+            // POST /api/admin/createtimetable { sem, batch, weekSchedule } -> { message, timetable }
+            const result = await sectorAdminApi.createTimetable(payload);
+            setIsDirty(false);
+            setShowPreview(false);
+            setBackendResponse(result);
         } catch (error) {
-            setStatusModal({ isOpen: true, title: "Connection Error", message: "Could not reach the server. Please check your connection.", type: "error" });
+            if (error.status === 401) { logout(); return; }
+            if (error.status === 0) {
+                setStatusModal({ isOpen: true, title: "Connection Error", message: "Could not reach the server. Please check your connection.", type: "error" });
+            } else {
+                setStatusModal({ isOpen: true, title: "Save Failed", message: error.message || "Unknown error", type: "error" });
+            }
         } finally {
             setIsSubmitting(false);
         }

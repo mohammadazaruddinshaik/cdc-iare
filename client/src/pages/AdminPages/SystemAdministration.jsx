@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { 
     Database, Trash2, Save, X, 
@@ -12,9 +12,10 @@ import {
 } from 'lucide-react';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
 
 // --- CONFIGURATION ---
-const API_URL = import.meta.env.VITE_BASE_URL || 'http://localhost:5000';
+const API_URL = import.meta.env.VITE_BASE_URL;
 
 const CATEGORY_THEMES = {
     attendance: { 
@@ -55,6 +56,12 @@ const CATEGORY_THEMES = {
 };
 
 const SEMESTERS = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
+
+// Attendance collections are named "<SEM>-SEM-attendance-<sector>-<batch>"; used only for display and grouping.
+const parseAttendanceName = (name) => {
+    const match = String(name).match(/^([A-Z0-9]+)-SEM-attendance-([^-]+)-(.+)$/i);
+    return match ? { semester: match[1].toUpperCase(), sector: match[2], batch: match[3] } : null;
+};
 const DEFAULT_COURSES = ["CP", "JFS", "DBS", "AWS", "DBMS"];
 
 const generateDefaultBatches = () => {
@@ -115,8 +122,52 @@ const StatusModal = ({ status, onClose }) => {
                             <p className="text-3xl font-black text-green-700">{status.details.addedCount}</p>
                         </div>
                         <div className={`p-4 rounded-2xl border ${hasMismatches ? 'bg-amber-50 border-amber-100' : 'bg-gray-50 border-gray-100'}`}>
-                            <p className="text-[10px] uppercase font-bold text-gray-600 tracking-wider mb-1">Mismatched Batches</p>
+                            <p className="text-[10px] uppercase font-bold text-gray-600 tracking-wider mb-1">Skipped Students</p>
                             <p className={`text-3xl font-black ${hasMismatches ? 'text-amber-600' : 'text-gray-400'}`}>{status.details.mismatchedCount || 0}</p>
+                        </div>
+                    </div>
+                )}
+
+                {status.type === 'success' && status.details?.attendanceCollectionName && (
+                    <div className="bg-slate-50 rounded-2xl p-5 mb-6 text-left border border-slate-200 shadow-inner">
+                        <p className="text-xs font-bold text-slate-800 uppercase tracking-widest mb-4">Upload Summary</p>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                            {[
+                                ['Collection', status.details.attendanceCollectionName, 'col-span-2 sm:col-span-3'],
+                                ['Semester', status.details.semester],
+                                ['Batch', status.details.batch],
+                                ['Uploaded', status.details.uploadedCount],
+                                ['Validated', status.details.validatedCount],
+                                ['Assigned', status.details.assignedCount],
+                                ['Skipped', status.details.skippedCount],
+                                ['New Documents', status.details.newAttendanceDocumentsCreated],
+                                ['Existing Updated', status.details.existingAttendanceDocumentsUpdated],
+                            ].map(([label, value, span]) => (
+                                <div key={label} className={`bg-white p-3 rounded-xl border border-gray-100 min-w-0 ${span || ''}`}>
+                                    <p className="text-[10px] uppercase font-bold text-gray-400 tracking-wider mb-1">{label}</p>
+                                    <p className="text-sm font-bold text-gray-800 break-all">{value ?? '—'}</p>
+                                </div>
+                            ))}
+                        </div>
+                        {Array.isArray(status.details.courses) && status.details.courses.length > 0 && (
+                            <div className="mt-4 flex flex-wrap gap-2">
+                                {status.details.courses.map(c => (
+                                    <span key={c} className="text-xs font-bold text-gray-700 bg-white border border-gray-200 px-2 py-1 rounded-lg">{c}</span>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {status.type === 'success' && Array.isArray(status.details?.skippedStudents) && status.details.skippedStudents.length > 0 && (
+                    <div className="bg-amber-50 rounded-2xl p-5 mb-6 text-left border border-amber-100">
+                        <p className="text-xs font-bold text-amber-800 uppercase tracking-widest mb-3 flex items-center gap-2"><AlertTriangle size={14} className="text-amber-500"/> Skipped Students</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-2">
+                            {status.details.skippedStudents.map((item, idx) => (
+                                <div key={idx} className="bg-white p-2.5 rounded-lg border border-amber-100 text-xs font-semibold text-gray-700 break-words">
+                                    {typeof item === 'string' ? item : [item?.rollno ?? item?.rollNo ?? item?.rollNumber, item?.reason ?? item?.message].filter(Boolean).join(' — ') || '—'}
+                                </div>
+                            ))}
                         </div>
                     </div>
                 )}
@@ -165,15 +216,16 @@ const StatusModal = ({ status, onClose }) => {
 
 // --- MODIFY COLLECTION MODAL ---
 const ModifyCollectionModal = ({ collection, onClose, onSuccess }) => {
+    const { logout } = useAuth();
     const [loading, setLoading] = useState(false);
     const [configLoading, setConfigLoading] = useState(false);
     const [courseList, setCourseList] = useState([]); 
     const [newCourseInput, setNewCourseInput] = useState("");
     const [status, setStatus] = useState({ type: null, message: null });
 
-    const parts = collection.collectionName.split('-');
-    const semName = parts[0]; 
-    const batchName = parts.length > 3 ? parts[3] : 'Unknown';
+    const parsedName = parseAttendanceName(collection.collectionName);
+    const semName = parsedName?.semester || collection.collectionName.split('-')[0]; 
+    const batchName = parsedName?.batch || 'Unknown';
 
     useEffect(() => {
         fetchSemConfig();
@@ -182,24 +234,12 @@ const ModifyCollectionModal = ({ collection, onClose, onSuccess }) => {
     const fetchSemConfig = async () => {
         setConfigLoading(true);
         try {
-            const res = await fetch(`${API_URL}/api/get-sem-config/${semName}`, {
-                method: 'GET',
-                headers: { 'Content-Type': 'application/json' },
-                credentials: 'include' 
-            });
-            const response = await res.json();
-            
-            if (response.success && response.data && response.data.config) {
-                const batchConfig = response.data.config.find(item => item.name === batchName);
-                if (batchConfig && batchConfig.availableCourses) {
-                    setCourseList(batchConfig.availableCourses);
-                } else {
-                    setCourseList([]); 
-                }
-            }
+            // GET /api/get-sem-info?semname=<sem>; the semester's courses are the options offered for this collection.
+            const response = await sectorAdminApi.getSemesterInfo(semName);
+            setCourseList(Array.isArray(response.data?.courses) ? response.data.courses : []);
         } catch (error) {
+            if (error.status === 401) { logout(); return; }
             console.error("Config fetch error:", error);
-            setStatus({ type: 'error', message: "Failed to fetch batch configuration." });
         } finally {
             setConfigLoading(false);
         }
@@ -232,22 +272,11 @@ const ModifyCollectionModal = ({ collection, onClose, onSuccess }) => {
                 courses: courseList
             };
 
-            const response = await fetch(`${API_URL}/api/admin/modify-collection`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-                credentials: "include"
-            });
-
-            const result = await response.json();
-
-            if (result.success) {
-                setStatus({ type: 'success', message: result.msg || "Updated successfully." });
-            } else {
-                setStatus({ type: 'error', message: result.msg || "Update failed" });
-            }
+            const result = await sectorAdminApi.modifyCollection(payload);
+            setStatus({ type: 'success', message: result.msg || "Updated successfully." });
         } catch (error) {
-            setStatus({ type: 'error', message: "Network Error" });
+            if (error.status === 401) { logout(); return; }
+            setStatus({ type: 'error', message: error.message || "Update failed" });
         } finally {
             setLoading(false);
         }
@@ -353,11 +382,8 @@ const CollectionManagerModal = ({ collection, onClose, onSuccess }) => {
     const [confirmAction, setConfirmAction] = useState(null); 
     const [confirmInput, setConfirmInput] = useState("");
     const [isUploading, setIsUploading] = useState(false);
+    const uploadInFlight = useRef(false); // synchronous guard against double submission
     const [status, setStatus] = useState({ type: null, message: null, details: null }); 
-
-    const displayBatchName = collection.collectionName.includes('_') 
-        ? collection.collectionName.split('_').pop() 
-        : collection.collectionName.slice(-3);
 
     const validationTarget = confirmAction === 'upload' ? 'confirm' : collection.collectionName;
 
@@ -382,6 +408,10 @@ const CollectionManagerModal = ({ collection, onClose, onSuccess }) => {
                 setStatus({ type: 'error', message: "Please upload a CSV/Excel file and select at least one course." });
                 return;
             }
+            if (!/\.(csv|xlsx)$/i.test(file.name)) {
+                setStatus({ type: 'error', message: "Unsupported file type. Please upload a .csv or .xlsx file." });
+                return;
+            }
         }
         setConfirmAction(actionType);
         setConfirmInput("");
@@ -393,52 +423,32 @@ const CollectionManagerModal = ({ collection, onClose, onSuccess }) => {
             return;
         }
 
+        if (uploadInFlight.current) return;
+        uploadInFlight.current = true;
         try {
             setIsUploading(true); 
 
             if (confirmAction === 'upload') {
-                const formData = new FormData();
-                formData.append('file', file);
-                formData.append('attendanceCollectionName', collection.collectionName);
-                formData.append('courses', JSON.stringify(selectedCourses));
-                
-                const response = await fetch(`${API_URL}/api/admin/addstudents/upload`, {
-                    method: 'POST',
-                    body: formData,
-                    credentials: "include"
-                });
-                
-                if (response.status === 401 || response.status === 403) {
-                    logout();
-                    return;
-                }
+                const data = await sectorAdminApi.uploadStudents({ collectionName: collection.collectionName, courses: selectedCourses, file });
 
-                const data = await response.json();
-
-                if (!response.ok) {
-                    if (response.status === 400 && data.missingFields) {
-                        setStatus({
-                            type: 'error',
-                            message: data.message || "Structure mismatch detected.",
-                            details: data
-                        });
-                        setConfirmAction(null); 
-                        return; 
-                    }
-                    throw new Error(data.message || "Upload failed");
-                }
-
+                // Backend counts feed the existing summary tiles (assigned = added, skipped = ignored records).
                 setStatus({ 
                     type: 'success', 
                     message: data.message || "Enrollment batch processed successfully.",
-                    details: data 
+                    details: { ...data, addedCount: data.assignedCount, mismatchedCount: data.skippedCount }
                 });
             }
             setConfirmAction(null); 
         } catch (error) {
-            console.error("Action Error:", error);
+            if (error.status === 401) { logout(); return; }
+            if (error.status === 400 && error.data?.missingFields) {
+                setStatus({ type: 'error', message: error.message || "Structure mismatch detected.", details: error.data });
+                setConfirmAction(null);
+                return;
+            }
             setStatus({ type: 'error', message: error.message });
         } finally {
+            uploadInFlight.current = false;
             setIsUploading(false);
         }
     };
@@ -474,25 +484,17 @@ const CollectionManagerModal = ({ collection, onClose, onSuccess }) => {
                             <h4 className="text-xs font-bold text-blue-800 uppercase tracking-wider mb-3 flex items-center gap-2">
                                 <FileSpreadsheet size={14}/> CSV Layout Requirement
                             </h4>
+                            <p className="text-xs text-blue-700 mb-3">The file must contain a <span className="font-bold">Roll No</span> column. No other columns are required.</p>
                             <div className="bg-white rounded-lg border border-blue-200 overflow-hidden shadow-sm">
                                 <table className="w-full text-left text-xs">
                                     <thead className="bg-blue-50 border-b border-blue-100 text-blue-700">
                                         <tr>
-                                            <th className="px-4 py-2">S NO</th>
-                                            <th className="px-4 py-2">Roll No</th>
-                                            <th className="px-4 py-2">Name of the Student</th>
-                                            <th className="px-4 py-2">Branch</th>
-                                            <th className="px-4 py-2 bg-blue-100 text-blue-800">Batch</th>
+                                            <th className="px-4 py-2 bg-blue-100 text-blue-800">Roll No</th>
                                         </tr>
                                     </thead>
                                     <tbody className="text-gray-500">
-                                        <tr>
-                                            <td className="px-4 py-2">1</td>
-                                            <td className="px-4 py-2 font-mono text-gray-700">21SU1A0501</td>
-                                            <td className="px-4 py-2">Sample Student</td>
-                                            <td className="px-4 py-2">CSE</td>
-                                            <td className="px-4 py-2 font-bold bg-blue-50 text-blue-600">{displayBatchName}</td>
-                                        </tr>
+                                        <tr><td className="px-4 py-2 font-mono text-gray-700">21SU1A0501</td></tr>
+                                        <tr><td className="px-4 py-2 font-mono text-gray-700">21SU1A0502</td></tr>
                                     </tbody>
                                 </table>
                             </div>
@@ -502,9 +504,9 @@ const CollectionManagerModal = ({ collection, onClose, onSuccess }) => {
                             <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
                                 <h3 className="font-bold text-gray-800 mb-4 text-sm flex items-center gap-2"><UploadCloud size={16} className="text-slate-400"/> Source File</h3>
                                 <div className="border-2 border-dashed border-gray-300 rounded-xl p-6 text-center hover:border-emerald-400 hover:bg-emerald-50/10 transition-all group cursor-pointer relative h-40 flex flex-col items-center justify-center">
-                                    <input type="file" accept=".csv, .xlsx, .xls" onChange={(e) => setFile(e.target.files[0])} className="absolute inset-0 opacity-0 cursor-pointer z-10" />
+                                    <input type="file" accept=".csv,.xlsx" onChange={(e) => setFile(e.target.files[0])} className="absolute inset-0 opacity-0 cursor-pointer z-10" />
                                     <UploadCloud size={32} className={`mb-2 transition-colors ${file ? 'text-emerald-600' : 'text-gray-300 group-hover:text-emerald-500'}`} />
-                                    {file ? <p className="font-bold text-emerald-600 text-sm truncate w-full px-2">{file.name}</p> : <><p className="text-sm text-gray-500 font-medium">Click to select</p><p className="text-xs text-gray-400 mt-1">.csv, .xlsx, .xls</p></>}
+                                    {file ? <p className="font-bold text-emerald-600 text-sm truncate w-full px-2">{file.name}</p> : <><p className="text-sm text-gray-500 font-medium">Click to select</p><p className="text-xs text-gray-400 mt-1">.csv, .xlsx</p></>}
                                 </div>
                             </div>
                             <div className="bg-white p-6 rounded-xl border border-gray-200 shadow-sm">
@@ -574,30 +576,19 @@ const DeleteConfirmationModal = ({ collectionName, onClose, onSuccess }) => {
 
         try {
             setIsDeleting(true);
-            const res = await fetch(`${API_URL}/api/admin/deletecollections`, {
-                method: 'DELETE',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ collectionNames: [collectionName] }),
-                credentials: "include"
-            });
-
-            if (res.status === 401 || res.status === 403) {
-                logout();
-                return;
-            }
-
-            const data = await res.json();
-            
-            if (res.ok) {
-                setStatus({ type: 'success', message: `Collection deleted.` });
+            const data = await sectorAdminApi.deleteCollections({ collectionNames: [collectionName] });
+            const deleted = data.summary?.deleted ?? (data.deleted || []).length;
+            if (deleted > 0) {
+                setStatus({ type: 'success', message: data.message || `Collection deleted.` });
                 setTimeout(() => {
                     onSuccess(); 
                 }, 800);
             } else {
-                setStatus({ type: 'error', message: data.message || "Delete failed" });
+                setStatus({ type: 'error', message: (data.failed?.[0]?.message) || (data.notFound?.length ? 'Collection not found.' : data.message) || "Delete failed" });
             }
         } catch (error) {
-            setStatus({ type: 'error', message: "Network error occurred." });
+            if (error.status === 401) { logout(); return; }
+            setStatus({ type: 'error', message: error.message || "Network error occurred." });
         } finally {
             setIsDeleting(false);
         }
@@ -639,6 +630,7 @@ const SystemAdministrationPage = () => {
     const [customBatchInput, setCustomBatchInput] = useState("");
     const [isInitSubmitting, setIsInitSubmitting] = useState(false);
     
+    /* eslint-disable no-unused-vars -- Modify SEM is temporarily disabled in the UI; this state is preserved for when it is restored. */
     const [modifySemName, setModifySemName] = useState(null);
     const [semConfigData, setSemConfigData] = useState(null);
     const [modifyLoading, setModifyLoading] = useState(false);
@@ -649,6 +641,7 @@ const SystemAdministrationPage = () => {
     const [newBatchInput, setNewBatchInput] = useState("");
     const [selectedModifyBatches, setSelectedModifyBatches] = useState([]); 
     const [batchesToAdd, setBatchesToAdd] = useState([]);
+    /* eslint-enable no-unused-vars */
 
     const [selectedCollection, setSelectedCollection] = useState(null); 
     const [selectedModifyCollection, setSelectedModifyCollection] = useState(null); 
@@ -672,24 +665,22 @@ const SystemAdministrationPage = () => {
         loadData();
     }, [user, navigate]);
 
+    // Source of truth for this sector's attendance collections: GET /api/admin/getcollections -> collections
+    // [{ collectionName, semester, sector, batch, documents }] (sector comes from the session).
     const loadData = async () => {
         setIsLoading(true); 
         try {
-            const res = await fetch(`${API_URL}/api/admin/getcollections`, {
-                method: "GET",
-                credentials: "include"
-            });
-            if (res.status === 401 || res.status === 403) {
-                logout();
-                return;
-            }
-            const data = await res.json();
-            let flat = [];
-            Object.entries(data.groups || {}).forEach(([key, items]) => {
-                items.forEach(item => flat.push({ ...item, category: key }));
-            });
-            setFlatList(flat);
-        } catch (err) { console.error(err); }
+            const data = await sectorAdminApi.getCollections();
+            // The backend supplies semester/sector/batch; the name is parsed only for a field it leaves out.
+            const collections = Array.isArray(data.collections) ? data.collections : [];
+            setFlatList(collections.map(item => {
+                const parsed = parseAttendanceName(item.collectionName) || {};
+                return { ...parsed, ...item, semester: String(item.semester || parsed.semester || '').toUpperCase(), category: 'attendance' };
+            }));
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            setGlobalStatus({ type: 'error', message: err.message });
+        }
         finally { setIsLoading(false); } 
     };
 
@@ -699,13 +690,7 @@ const SystemAdministrationPage = () => {
         grouped["Others"] = [];
 
         flatList.forEach(item => {
-            const matchedSem = SEMESTERS.find(sem => 
-                item.collectionName === sem || 
-                item.collectionName.startsWith(`${sem}_`) || 
-                item.collectionName.startsWith(`${sem} `) ||
-                item.collectionName.startsWith(`${sem}-`)
-            );
-            if (matchedSem) grouped[matchedSem].push(item);
+            if (SEMESTERS.includes(item.semester)) grouped[item.semester].push(item);
             else grouped["Others"].push(item);
         });
 
@@ -735,39 +720,35 @@ const SystemAdministrationPage = () => {
         setSelectedBatches(prev => prev.includes(batch) ? prev.filter(b => b !== batch) : [...prev, batch]);
     };
 
+    // Links batches to an existing semester: POST /api/admin/create-sem { semname, batches }.
+    // Batches this sector already has for the semester are not sent again.
     const handleInitSubmit = async () => {
         if (!newSem || selectedBatches.length === 0) return;
+        const alreadyLinked = new Set(flatList.filter(c => c.semester === newSem).map(c => c.batch));
+        const batches = selectedBatches.filter(b => !alreadyLinked.has(b));
+        const skipped = selectedBatches.filter(b => alreadyLinked.has(b));
+        if (batches.length === 0) {
+            setGlobalStatus({ type: 'error', message: `Batch${skipped.length > 1 ? 'es' : ''} ${skipped.join(', ')} already linked for Semester ${newSem}.` });
+            return;
+        }
         setIsInitSubmitting(true);
-        const payload = { semname: newSem, batches: selectedBatches };
         try {
-            const res = await fetch(`${API_URL}/api/admin/create-sem`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload),
-                credentials: "include"
-            });
-
-            if (res.status === 401 || res.status === 403) {
-                logout();
-                return;
-            }
-
-            const data = await res.json();
-            if (res.ok) {
-                setGlobalStatus({ type: 'success', message: data.message || "Semester Initialized Successfully" });
-                handleTabChange('collections');
-                loadData(); 
-            } else {
-                setGlobalStatus({ type: 'error', message: data.message || "Initialization failed" });
-            }
+            const data = await sectorAdminApi.linkBatches({ semname: newSem, batches });
+            const note = skipped.length ? ` (Already linked, not resent: ${skipped.join(', ')}.)` : '';
+            setGlobalStatus({ type: 'success', message: `${data.message || "Batches linked successfully"}${note}` });
+            setNewSem(""); setSelectedBatches([]); 
+            handleTabChange('collections');
+            loadData(); 
         } catch (error) {
-            setGlobalStatus({ type: 'error', message: "Network Error" });
+            if (error.status === 401) { logout(); return; }
+            setGlobalStatus({ type: 'error', message: error.message || "Linking batches failed" });
         } finally {
             setIsInitSubmitting(false);
-            setNewSem(""); setSelectedBatches([]); 
         }
     };
     
+    // Modify SEM (temporarily disabled, unreachable): preserved as-is. It still uses the old get-sem-info lookup and its
+    // response shape; revisit that call (semester config is GET /api/get-sem-config/:semname) when Modify SEM is restored.
     const fetchSemConfig = async (sem) => {
         setModifyLoading(true);
         setModifySemName(sem);
@@ -795,6 +776,7 @@ const SystemAdministrationPage = () => {
         }
     };
 
+    /* eslint-disable no-unused-vars -- Modify SEM handlers, preserved while the feature is temporarily disabled. */
     const handleModifyAddBatchToList = (e) => {
         e.preventDefault();
         const b = newBatchInput.trim().toUpperCase();
@@ -854,6 +836,8 @@ const SystemAdministrationPage = () => {
         }
     };
 
+    /* eslint-enable no-unused-vars */
+
     const handleCollectionClick = (col) => {
         if (col.collectionName.toLowerCase().includes('attendance')) setSelectedCollection(col);
     };
@@ -883,7 +867,7 @@ const SystemAdministrationPage = () => {
                                 <p className="text-slate-400 text-lg">Manage academic sessions and database integrity.</p>
                             </div>
                             <div className={`bg-white/5 backdrop-blur-md p-1 rounded-xl border border-white/10 flex gap-1 transition-all duration-1000 ${animate ? 'opacity-100 translate-x-0' : 'opacity-0 translate-x-10'}`}>
-                                <button onClick={() => handleTabChange('create')} className={`px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all ${activeMainTab === 'create' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-white/10'}`}><PlusCircle size={16} /> Create Sem</button>
+                                <button onClick={() => handleTabChange('create')} className={`px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all ${activeMainTab === 'create' ? 'bg-blue-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-white/10'}`}><PlusCircle size={16} /> Link Batches</button>
                                 <button onClick={() => handleTabChange('modify')} className={`px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all ${activeMainTab === 'modify' ? 'bg-indigo-600 text-white shadow-lg' : 'text-slate-400 hover:text-white hover:bg-white/10'}`}><Settings size={16} /> Modify Sem</button>
                                 <button onClick={() => handleTabChange('collections')} className={`px-5 py-2.5 rounded-lg text-sm font-bold flex items-center gap-2 transition-all ${activeMainTab === 'collections' ? 'bg-white text-slate-900 shadow-lg' : 'text-slate-400 hover:text-white hover:bg-white/10'}`}><Database size={16} /> Collections</button>
                             </div>
@@ -897,7 +881,7 @@ const SystemAdministrationPage = () => {
                     <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden transition-all duration-500 animate-in fade-in slide-in-from-bottom-8">
                         <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[500px]">
                             <div className="lg:col-span-8 p-8 lg:p-10 border-r border-gray-100">
-                                <SectionHeader title="Create New Semester" subtitle="Configure and initialize the database for a new academic session." />
+                                <SectionHeader title="Link Batches" subtitle="Select an existing semester and link batches for your sector." />
                                 <div className="space-y-10">
                                     <div className="relative pl-8 border-l-2 border-blue-100">
                                         <div className="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-blue-600 ring-4 ring-white"></div>
@@ -931,7 +915,7 @@ const SystemAdministrationPage = () => {
                                     <div className="pt-8">
                                             <button onClick={handleInitSubmit} disabled={!newSem || selectedBatches.length === 0 || isInitSubmitting} className="w-full md:w-auto px-10 py-3 bg-gray-900 hover:bg-black text-white rounded-xl font-bold shadow-xl hover:-translate-y-1 transition-all disabled:opacity-50 flex items-center justify-center gap-2">
                                                 {isInitSubmitting ? <Activity className="animate-spin" size={20} /> : <Terminal size={20} />} 
-                                                {isInitSubmitting ? 'Initializing...' : 'Initialize Database'}
+                                                {isInitSubmitting ? 'Linking...' : 'Link Batches'}
                                             </button>
                                     </div>
                                 </div>
@@ -970,6 +954,20 @@ const SystemAdministrationPage = () => {
                     </div>
                 )}
 
+                {activeMainTab === 'modify' && (
+                    <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden transition-all duration-500 animate-in fade-in slide-in-from-bottom-8">
+                        <div className="p-10 min-h-[500px] flex flex-col items-center justify-center text-center">
+                            <div className="w-20 h-20 rounded-full bg-indigo-50 border-2 border-dashed border-indigo-200 flex items-center justify-center mb-5"><Settings className="text-indigo-500" size={32} /></div>
+                            <h2 className="text-2xl font-bold text-gray-800 mb-3">Modify Semester</h2>
+                            <span className="bg-amber-100 text-amber-700 border border-amber-200 text-xs font-bold px-3 py-1 rounded-full uppercase tracking-wide mb-4">In Progress</span>
+                            <p className="text-gray-500 max-w-md font-medium">This feature is currently in progress and will be available soon.</p>
+                        </div>
+                    </div>
+                )}
+
+                {/* TEMPORARILY DISABLED: the original Modify SEM implementation below is intentionally commented out
+                    while the feature is in progress. Restore it (and remove the "In Progress" block above) when Modify SEM is enabled.
+                    Its state, handlers (fetchSemConfig, executeModify, ...) and the /api/admin/modify-sem call are still defined above.
                 {activeMainTab === 'modify' && (
                     <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden transition-all duration-500 animate-in fade-in slide-in-from-bottom-8">
                         {!modifySemName ? (
@@ -1089,6 +1087,7 @@ const SystemAdministrationPage = () => {
                         )}
                     </div>
                 )}
+                */}
 
                 {activeMainTab === 'collections' && (
                     <div className="space-y-6 transition-all duration-500 animate-in fade-in slide-in-from-bottom-8">

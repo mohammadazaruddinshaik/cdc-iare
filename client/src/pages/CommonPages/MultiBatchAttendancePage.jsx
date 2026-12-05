@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Html5Qrcode } from 'html5-qrcode'; 
 import { useAuth } from '../../context/AuthContext';
-import { getDashboardPath } from '../../utils/roleDashboard';
+import { getDashboardPath, ROLES } from '../../utils/roleDashboard';
+import { sectorAdminApi } from '../../api/sectorAdminApi';
 import { 
     Check, LogOut, ScanLine, ArrowRight, BookOpen, ChevronDown, 
     Users, ArrowLeft, CheckCircle2, XCircle, AlertTriangle, 
@@ -362,10 +363,17 @@ export default function MultiBatchAttendancePage() {
         setSemester(sem);
         setIsLoading(true);
         try {
-            const response = await fetch(`${BACKEND_URL}/api/get-sem-config/${sem}`, { method: 'GET', credentials: 'include' });
-            const result = await response.json();
-            if (result.success && result.data?.config) {
-                setSemesterConfig(result.data.config);
+            // Sector Admin: batches and courses come from GET /api/get-sem-info?semname=. Faculty keeps get-sem-config.
+            let config = null;
+            if (user?.role === ROLES.SECTOR_ADMIN) {
+                config = await sectorAdminApi.getSemesterBatchConfig(sem);
+            } else {
+                const response = await fetch(`${BACKEND_URL}/api/get-sem-config/${sem}`, { method: 'GET', credentials: 'include' });
+                const result = await response.json();
+                if (result.success && result.data?.config) config = result.data.config;
+            }
+            if (config && config.length > 0) {
+                setSemesterConfig(config);
                 setView('batches');
             } else { setUserMsg({ text: "No config found.", type: "error" }); }
         } catch { setUserMsg({ text: "Fetch failed.", type: "error" }); } 

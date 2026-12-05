@@ -8,13 +8,12 @@ import {
 } from 'lucide-react';
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext';
-
-const backendUrl = import.meta.env.VITE_BASE_URL;
+import { sectorAdminApi } from '../../api/sectorAdminApi';
 
 // --- Toast ---
 const Toast = ({ message, type, onDismiss }) => {
     useEffect(() => {
-        const timer = setTimeout(onDismiss, 3000);
+        const timer = setTimeout(onDismiss, 5000);
         return () => clearTimeout(timer);
     }, [onDismiss]);
 
@@ -25,6 +24,10 @@ const Toast = ({ message, type, onDismiss }) => {
         </div>
     );
 };
+
+// Semesters are roman numerals; sort them by value (VIII before IX), unknown labels last.
+const SEM_ORDER = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const compareSem = (a, b) => ((SEM_ORDER.indexOf(a) + 1) || 99) - ((SEM_ORDER.indexOf(b) + 1) || 99) || a.localeCompare(b);
 
 const formatDate = (dateStr) => {
     try {
@@ -75,11 +78,11 @@ const SessionBadge = ({ session }) => {
 // --- Roll Number Preview Modal ---
 // Purpose: this is the ONLY place roll numbers are ever shown. The table just shows a count.
 const RollPreviewModal = ({ record, onClose }) => (
-    <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-md flex items-center justify-center z-[999] p-4" onClick={onClose}>
+    <div className="fixed inset-0 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center z-[999] p-4" onClick={onClose}>
         <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md max-h-[80vh] flex flex-col overflow-hidden" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between px-6 py-5 border-b border-gray-100">
                 <div>
-                    <h3 className="text-base font-bold text-gray-900">Sem {record.sem} · {record.batch}</h3>
+                    <h3 className="text-base font-bold text-gray-900">Sem {record.sem} · {record.sector.toUpperCase()} · {record.batch}</h3>
                     <p className="text-xs text-gray-400 font-medium mt-0.5">{formatDate(record.date)} &middot; {record.session === 'FN' ? 'Forenoon' : 'Afternoon'}</p>
                 </div>
                 <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-400 hover:text-gray-600 transition-colors">
@@ -109,19 +112,32 @@ const RollPreviewModal = ({ record, onClose }) => (
 const DeleteConfirmationModal = ({ target, onClose, onConfirm, isDeleting }) => {
     const [confirmInput, setConfirmInput] = useState('');
     const isMatch = confirmInput.trim().toLowerCase() === 'delete';
+    const details = [
+        ['Semester', target.sem],
+        ['Sector', target.sector.toUpperCase()],
+        ['Batch', target.batch],
+        ['Session', `${target.session} · ${target.session === 'FN' ? 'Forenoon' : 'Afternoon'}`],
+        ['Date', formatDate(target.date)],
+        ['Present', `${target.presentCount} student${target.presentCount === 1 ? '' : 's'}`],
+    ];
 
     return (
-        <div className="fixed inset-0 bg-slate-900/80 backdrop-blur-md flex items-center justify-center z-[999] p-4">
-            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-sm p-6 sm:p-8 text-center">
-                <div className="w-14 h-14 bg-red-100 text-red-600 rounded-full flex items-center justify-center mb-6 mx-auto">
+        <div className="fixed inset-0 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center z-[999] p-4">
+            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md max-h-[92vh] overflow-y-auto p-6 sm:p-8">
+                <div className="w-14 h-14 bg-red-100 text-red-600 rounded-full flex items-center justify-center mb-5 mx-auto">
                     <Trash2 size={28} />
                 </div>
-                <h3 className="text-xl font-bold text-gray-900 mb-2">Delete Backup</h3>
-                <p className="text-gray-500 text-sm mb-6">
-                    Permanently delete the backup for <strong>Sem {target.sem} - {target.batch}</strong> ({target.session === 'FN' ? 'Forenoon' : 'Afternoon'}) on <strong>{formatDate(target.date)}</strong>?
-                    This removes {target.presentCount} student record{target.presentCount === 1 ? '' : 's'}.
-                    <br />Type <span className="font-bold text-red-600">"delete"</span> to confirm.
-                </p>
+                <h3 className="text-xl font-bold text-gray-900 mb-1 text-center">Delete Attendance Backup?</h3>
+                <p className="text-gray-500 text-sm mb-5 text-center">This backup record will be permanently removed.</p>
+                <div className="grid grid-cols-2 gap-3 mb-5">
+                    {details.map(([label, value]) => (
+                        <div key={label} className="min-w-0 rounded-xl border border-red-100 bg-red-50/50 px-4 py-3">
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-red-400">{label}</p>
+                            <p className="mt-0.5 text-sm font-bold text-gray-900 break-words">{value}</p>
+                        </div>
+                    ))}
+                </div>
+                <p className="text-sm text-gray-500 mb-3 text-center">Type <span className="font-bold text-red-600">"delete"</span> to confirm.</p>
                 <input
                     type="text"
                     placeholder="Type delete..."
@@ -132,14 +148,14 @@ const DeleteConfirmationModal = ({ target, onClose, onConfirm, isDeleting }) => 
                     autoFocus
                     autoComplete="off"
                 />
-                <div className="flex gap-3">
-                    <button onClick={onClose} disabled={isDeleting} className="flex-1 py-3 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 transition-colors disabled:opacity-50">
+                <div className="flex flex-col-reverse sm:flex-row gap-3">
+                    <button onClick={onClose} disabled={isDeleting} className="flex-1 py-3 rounded-xl font-bold text-gray-600 bg-gray-100 hover:bg-gray-200 transition-colors disabled:opacity-60">
                         Cancel
                     </button>
                     <button
                         onClick={onConfirm}
                         disabled={!isMatch || isDeleting}
-                        className={`flex-[1.5] py-3 rounded-xl font-bold text-white transition-all flex items-center justify-center gap-2 ${isMatch ? 'bg-red-600 hover:bg-red-700' : 'bg-gray-200 text-gray-400 cursor-not-allowed'}`}
+                        className={`flex-[1.5] py-3 rounded-xl font-bold text-white transition-all flex items-center justify-center gap-2 ${isMatch ? 'bg-red-600 hover:bg-red-700 shadow-lg shadow-red-500/20' : 'bg-gray-300 cursor-not-allowed'}`}
                     >
                         {isDeleting ? <><Loader2 className="animate-spin" size={18} /> Deleting...</> : 'Confirm Delete'}
                     </button>
@@ -151,7 +167,7 @@ const DeleteConfirmationModal = ({ target, onClose, onConfirm, isDeleting }) => 
 
 // --- Post Attendance Modal ---
 // Course is never guessed — it's whatever the admin explicitly picks from this batch's
-// availableCourses list (GET /api/get-sem-config/{sem}, matched by batch name).
+// course list for the semester (GET /api/get-sem-info?semname=).
 const PostAttendanceModal = ({ target, onClose, onConfirm, isPosting }) => {
     const [course, setCourse] = useState('');
     const hasCourses = target.candidates.length > 0;
@@ -195,7 +211,7 @@ const PostAttendanceModal = ({ target, onClose, onConfirm, isPosting }) => {
                         </div>
                         <p className="flex items-center gap-1.5 text-[11px] text-amber-600 font-semibold mb-1">
                             <AlertCircle size={12} />
-                            Batch "{target.record.batch}" has no availableCourses in Sem {target.record.sem}'s config.
+                            Sem {target.record.sem} has no courses configured.
                         </p>
                     </>
                 )}
@@ -320,9 +336,12 @@ const AttendanceBackupsPage = () => {
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState(null);
     const [rawData, setRawData] = useState(null);
-    const [summary, setSummary] = useState({ totalSemesters: 0, totalBatches: 0 });
+    const [summary, setSummary] = useState({ totalSemesters: 0, totalSectors: 0, totalBatches: 0 });
+    const [emptyMessage, setEmptyMessage] = useState('');
 
     const [semFilter, setSemFilter] = useState('All');
+    const [sectorFilter, setSectorFilter] = useState('All');
+    const [sessionFilter, setSessionFilter] = useState('All');
     const [searchTerm, setSearchTerm] = useState('');
     const [previewRecord, setPreviewRecord] = useState(null);
     const [deleteTarget, setDeleteTarget] = useState(null);
@@ -342,21 +361,20 @@ const AttendanceBackupsPage = () => {
         setIsLoading(true);
         setError(null);
         try {
-            const res = await fetch(`${backendUrl}/api/admin/get-all-backups`, {
-                method: 'GET',
-                credentials: 'include'
-            });
-
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            if (!res.ok) throw new Error('Network response was not ok');
-
-            const result = await res.json();
-            if (!result.success) throw new Error(result.message || 'Failed to fetch backups');
-
+            const result = await sectorAdminApi.getAllBackups();
             setRawData(result.data || {});
-            setSummary({ totalSemesters: result.totalSemesters || 0, totalBatches: result.totalBatches || 0 });
+            setSummary({ totalSemesters: result.totalSemesters || 0, totalSectors: result.totalSectors || 0, totalBatches: result.totalBatches || 0 });
+            setEmptyMessage('');
         } catch (err) {
-            setError(err.message);
+            if (err.status === 401) { logout(); return; }
+            if (err.data?.success === false && /no backup/i.test(err.message)) {
+                // "No backup attendance records found." is an empty state, not a failure.
+                setRawData({});
+                setSummary({ totalSemesters: 0, totalSectors: 0, totalBatches: 0 });
+                setEmptyMessage(err.message);
+            } else {
+                setError(err.message);
+            }
         } finally {
             setIsLoading(false);
             setAnimate(true);
@@ -368,97 +386,95 @@ const AttendanceBackupsPage = () => {
         fetchBackups();
     }, [user, navigate, fetchBackups]);
 
-    // Flatten the nested { sem -> batches -> batch -> session -> date -> { presentCount, rollnos } }
-    // payload into one flat list of rows. Sessions/batches with no dates simply produce no rows.
+    // The payload is { sem -> sectors -> sector -> batches -> batch -> session -> date -> { presentCount, rollnos } }.
+    // It is flattened into one row per real backup (empty sessions/dates produce nothing); rawData itself is never mutated.
     const records = useMemo(() => {
         if (!rawData) return [];
         const list = [];
         Object.entries(rawData).forEach(([sem, semObj]) => {
-            const batches = semObj?.batches || {};
-            Object.entries(batches).forEach(([batch, sessions]) => {
-                ['FN', 'AN'].forEach(session => {
-                    const dates = sessions?.[session] || {};
-                    Object.entries(dates).forEach(([date, info]) => {
-                        const rollnos = Array.isArray(info?.rollnos) ? info.rollnos : [];
-                        const presentCount = typeof info?.presentCount === 'number' ? info.presentCount : rollnos.length;
-                        list.push({ key: `${sem}|${batch}|${session}|${date}`, sem, batch, session, date, presentCount, rollnos });
+            Object.entries(semObj?.sectors || {}).forEach(([sector, sectorObj]) => {
+                Object.entries(sectorObj?.batches || {}).forEach(([batch, sessions]) => {
+                    ['FN', 'AN'].forEach(session => {
+                        Object.entries(sessions?.[session] || {}).forEach(([date, info]) => {
+                            const rollnos = Array.isArray(info?.rollnos) ? info.rollnos : [];
+                            const presentCount = typeof info?.presentCount === 'number' ? info.presentCount : rollnos.length;
+                            list.push({ key: `${sem}|${sector}|${batch}|${session}|${date}`, sem, sector, batch, session, date, presentCount, rollnos });
+                        });
                     });
                 });
             });
         });
-        list.sort((a, b) =>
-            b.date.localeCompare(a.date) ||
-            a.sem.localeCompare(b.sem) ||
-            a.batch.localeCompare(b.batch) ||
-            a.session.localeCompare(b.session)
-        );
         return list;
     }, [rawData]);
 
-    const semesters = useMemo(() => Array.from(new Set(records.map(r => r.sem))).sort(), [records]);
-
+    const semesters = useMemo(() => Array.from(new Set(records.map(r => r.sem))).sort(compareSem), [records]);
+    const sectors = useMemo(() => Array.from(new Set(records.map(r => r.sector))).sort(), [records]);
     const totalStudents = useMemo(() => records.reduce((sum, r) => sum + r.presentCount, 0), [records]);
 
     const visibleRecords = useMemo(() => {
         const term = searchTerm.trim().toLowerCase();
         return records.filter(r => {
             if (semFilter !== 'All' && r.sem !== semFilter) return false;
+            if (sectorFilter !== 'All' && r.sector !== sectorFilter) return false;
+            if (sessionFilter !== 'All' && r.session !== sessionFilter) return false;
             if (term && !r.rollnos.some(roll => roll.toLowerCase().includes(term))) return false;
             return true;
         });
-    }, [records, semFilter, searchTerm]);
+    }, [records, semFilter, sectorFilter, sessionFilter, searchTerm]);
+
+    // Semester -> Sector -> Batch -> records (newest date first, FN before AN).
+    const groups = useMemo(() => {
+        const sorted = [...visibleRecords].sort((a, b) => compareSem(a.sem, b.sem) || a.sector.localeCompare(b.sector) || a.batch.localeCompare(b.batch, undefined, { numeric: true }) || b.date.localeCompare(a.date) || a.session.localeCompare(b.session));
+        const result = [];
+        sorted.forEach(record => {
+            let sem = result[result.length - 1];
+            if (!sem || sem.sem !== record.sem) { sem = { sem: record.sem, sectors: [], count: 0 }; result.push(sem); }
+            let sector = sem.sectors[sem.sectors.length - 1];
+            if (!sector || sector.sector !== record.sector) { sector = { sector: record.sector, batches: [] }; sem.sectors.push(sector); }
+            let batch = sector.batches[sector.batches.length - 1];
+            if (!batch || batch.batch !== record.batch) { batch = { batch: record.batch, records: [] }; sector.batches.push(batch); }
+            batch.records.push(record);
+            sem.count += 1;
+        });
+        return result;
+    }, [visibleRecords]);
 
     const handleDeleteConfirm = async () => {
         if (!deleteTarget) return;
         setIsDeleting(true);
         try {
-            const res = await fetch(`${backendUrl}/api/admin/delete-backup`, {
-                method: 'DELETE',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    sem: deleteTarget.sem,
-                    batch: deleteTarget.batch,
-                    session: deleteTarget.session,
-                    date: deleteTarget.date
-                }),
-                credentials: 'include'
-            });
-
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-
-            const result = await res.json();
-            if (!res.ok || !result.success) throw new Error(result.message || 'Failed to delete backup');
-
+            // DELETE /api/admin/delete-backup { sem, batch, session, date } (no sector)
+            const result = await sectorAdminApi.deleteBackup({ sem: deleteTarget.sem, batch: deleteTarget.batch, session: deleteTarget.session, date: deleteTarget.date });
             showToast('success', result.message || 'Backup deleted successfully.');
             setDeleteTarget(null);
             fetchBackups();
         } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            // A business failure (e.g. "Backup does not exist for ...") is shown as-is and nothing is treated as deleted.
             showToast('error', err.message);
+            if (err.data?.success === false) fetchBackups();
         } finally {
             setIsDeleting(false);
         }
     };
 
-    // Each semester's batch config (and each batch's availableCourses) is fetched on demand
-    // and cached per sem, since multiple backup rows usually share the same sem.
-    const ensureSemConfigLoaded = async (sem) => {
+    // Courses for a backup's semester come from GET /api/get-sem-info?semname= (cached per semester).
+    const ensureCoursesLoaded = async (sem) => {
         if (semConfigCache[sem]) return semConfigCache[sem];
-        const res = await fetch(`${backendUrl}/api/get-sem-config/${sem}`, { method: 'GET', credentials: 'include' });
-        if (res.status === 401 || res.status === 403) { logout(); return []; }
-        const result = await res.json();
-        const config = result.success && Array.isArray(result.data?.config) ? result.data.config : [];
-        setSemConfigCache(prev => ({ ...prev, [sem]: config }));
-        return config;
+        const info = await sectorAdminApi.getSemesterInfo(sem);
+        const courses = Array.isArray(info.data?.courses) ? info.data.courses : [];
+        setSemConfigCache(prev => ({ ...prev, [sem]: courses }));
+        return courses;
     };
 
     const handlePostAttendanceClick = async (record) => {
         setResolvingKey(record.key);
         try {
-            const config = await ensureSemConfigLoaded(record.sem);
-            const batchConfig = config.find(c => c.name === record.batch);
-            setPostTarget({ record, candidates: batchConfig?.availableCourses || [] });
-        } catch {
-            showToast('error', 'Could not load this semester\'s course config.');
+            const candidates = await ensureCoursesLoaded(record.sem);
+            setPostTarget({ record, candidates });
+        } catch (err) {
+            if (err.status === 401) { logout(); return; }
+            showToast('error', err.message || 'Could not load this semester\'s courses.');
         } finally {
             setResolvingKey(null);
         }
@@ -469,40 +485,13 @@ const AttendanceBackupsPage = () => {
         const { record } = postTarget;
         setIsPosting(true);
         try {
-            const res = await fetch(`${backendUrl}/api/attendance-session-post`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    semname: record.sem,
-                    course,
-                    batch: record.batch,
-                    date: record.date,
-                    status: 'present',
-                    students: record.rollnos
-                }),
-                credentials: 'include'
-            });
-
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-
-            // This route has no `success` flag — a 200 status is the only success signal,
-            // and it replies with presentCount/absentCount/updatedCount (not *ies/*ees).
-            const result = await res.json();
-            const succeeded = res.ok;
-
+            // POST /api/attendance-session-post { semname, course, students, batch, date, status: "present" } (the backend resolves the sector)
+            const result = await sectorAdminApi.postAttendanceSession({ semname: record.sem, course, students: record.rollnos, batch: record.batch, date: record.date });
             setPostTarget(null);
-            setPostResult({
-                status: succeeded ? 'success' : 'error',
-                message: result.message,
-                presentCount: result.presentCount,
-                absentCount: result.absentCount,
-                updatedCount: result.updatedCount,
-                record,
-                course
-            });
-
-            if (succeeded) setPostedKeys(prev => new Set([...prev, record.key]));
+            setPostResult({ status: 'success', message: result.message, presentCount: result.presentCount, absentCount: result.absentCount, updatedCount: result.updatedCount, record, course });
+            setPostedKeys(prev => new Set([...prev, record.key]));
         } catch (err) {
+            if (err.status === 401) { logout(); return; }
             setPostTarget(null);
             setPostResult({ status: 'error', message: err.message, record, course });
         } finally {
@@ -552,67 +541,73 @@ const AttendanceBackupsPage = () => {
                             <DatabaseBackup className="w-6 h-6 text-blue-300" />
                         </div>
                         <div>
-                            <h1 className="text-xl lg:text-2xl font-bold text-white">Attendance Backups</h1>
-                            <p className="text-slate-400 text-xs lg:text-sm">Recovered attendance records saved outside the main submission flow.</p>
+                            <h1 className="text-xl lg:text-2xl font-bold text-white">Attendance Backup</h1>
+                            <p className="text-slate-400 text-xs lg:text-sm">Review and manage previously backed-up attendance records.</p>
                         </div>
                     </div>
                 </div>
             </header>
 
             <main className="px-4 sm:px-6 lg:px-8 py-6 lg:py-8">
-                {/* Stats */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-6">
-                    <div className="bg-white rounded-xl p-4 shadow-sm border border-gray-100 flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-lg bg-blue-50 flex items-center justify-center"><Layers className="w-4 h-4 text-blue-600" /></div>
-                        <div><p className="text-lg font-black text-gray-800 leading-none">{summary.totalSemesters}</p><p className="text-[11px] text-gray-400 font-semibold">Semesters</p></div>
-                    </div>
-                    <div className="bg-white rounded-xl p-4 shadow-sm border border-gray-100 flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-lg bg-purple-50 flex items-center justify-center"><Users className="w-4 h-4 text-purple-600" /></div>
-                        <div><p className="text-lg font-black text-gray-800 leading-none">{summary.totalBatches}</p><p className="text-[11px] text-gray-400 font-semibold">Batches</p></div>
-                    </div>
-                    <div className="bg-white rounded-xl p-4 shadow-sm border border-gray-100 flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-lg bg-emerald-50 flex items-center justify-center"><CalendarDays className="w-4 h-4 text-emerald-600" /></div>
-                        <div><p className="text-lg font-black text-gray-800 leading-none">{records.length}</p><p className="text-[11px] text-gray-400 font-semibold">Backup Entries</p></div>
-                    </div>
-                    <div className="bg-white rounded-xl p-4 shadow-sm border border-gray-100 flex items-center gap-3">
-                        <div className="w-9 h-9 rounded-lg bg-rose-50 flex items-center justify-center"><ShieldCheck className="w-4 h-4 text-rose-600" /></div>
-                        <div><p className="text-lg font-black text-gray-800 leading-none">{totalStudents}</p><p className="text-[11px] text-gray-400 font-semibold">Students Recorded</p></div>
-                    </div>
+                {/* Stats (counts straight from the backend, plus what is derived from the records) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 mb-6">
+                    {[
+                        ['Semesters', summary.totalSemesters, Layers, 'bg-blue-50 text-blue-600'],
+                        ['Sectors', summary.totalSectors, ShieldCheck, 'bg-indigo-50 text-indigo-600'],
+                        ['Batches', summary.totalBatches, Users, 'bg-purple-50 text-purple-600'],
+                        ['Backup Records', records.length, CalendarDays, 'bg-emerald-50 text-emerald-600'],
+                        ['Students Recorded', totalStudents, UserCheck, 'bg-rose-50 text-rose-600'],
+                    ].map(([label, value, StatIcon, tone]) => (
+                        <div key={label} className="bg-white rounded-2xl p-4 shadow-sm border border-gray-100 flex items-center gap-3 min-w-0">
+                            <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${tone}`}>{React.createElement(StatIcon, { className: 'w-5 h-5' })}</div>
+                            <div className="min-w-0"><p className="text-xl font-black text-gray-800 leading-none">{value}</p><p className="mt-1 text-[11px] text-gray-400 font-semibold truncate">{label}</p></div>
+                        </div>
+                    ))}
                 </div>
 
                 {/* Filters + Search + Refresh */}
-                <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                        <button onClick={() => setSemFilter('All')} className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${semFilter === 'All' ? 'bg-gray-900 text-white' : 'bg-white text-gray-500 border border-gray-200 hover:bg-gray-50'}`}>
-                            All Semesters
-                        </button>
-                        {semesters.map(sem => (
-                            <button key={sem} onClick={() => setSemFilter(sem)} className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${semFilter === sem ? 'bg-gray-900 text-white' : 'bg-white text-gray-500 border border-gray-200 hover:bg-gray-50'}`}>
-                                Semester {sem}
-                            </button>
-                        ))}
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <div className="relative">
-                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                            <input
-                                type="text"
-                                value={searchTerm}
-                                onChange={(e) => setSearchTerm(e.target.value)}
-                                placeholder="Search roll number..."
-                                className="pl-9 pr-8 py-2.5 rounded-xl border border-gray-200 bg-white text-sm font-semibold text-gray-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-all w-52"
-                            />
-                            {searchTerm && (
-                                <button onClick={() => setSearchTerm('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
-                                    <X size={14} />
+                {records.length > 0 && (
+                    <div className="bg-white rounded-2xl border border-gray-100 shadow-sm p-4 mb-6 flex flex-col gap-4">
+                        <div className="flex flex-wrap items-center gap-2">
+                            {['All', ...semesters].map(sem => (
+                                <button key={sem} onClick={() => setSemFilter(sem)} className={`px-4 py-2 rounded-full text-xs font-bold whitespace-nowrap transition-colors ${semFilter === sem ? 'bg-gray-900 text-white' : 'bg-gray-50 text-gray-500 border border-gray-200 hover:bg-gray-100'}`}>
+                                    {sem === 'All' ? 'All Semesters' : `Semester ${sem}`}
                                 </button>
-                            )}
+                            ))}
                         </div>
-                        <button onClick={fetchBackups} disabled={isLoading} className="flex items-center gap-2 text-xs font-bold text-gray-600 bg-white border border-gray-200 px-4 py-2.5 rounded-xl shadow-sm hover:bg-gray-50 transition-colors disabled:opacity-50">
-                            <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} /> Refresh
-                        </button>
+                        <div className="flex flex-col md:flex-row md:items-center gap-3">
+                            {sectors.length > 1 && (
+                                <select value={sectorFilter} onChange={(e) => setSectorFilter(e.target.value)} aria-label="Filter by sector" className="px-4 py-2.5 rounded-xl border border-gray-200 bg-white text-sm font-semibold text-gray-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 md:w-44">
+                                    <option value="All">All Sectors</option>
+                                    {sectors.map(sector => <option key={sector} value={sector}>{sector.toUpperCase()}</option>)}
+                                </select>
+                            )}
+                            <div className="grid grid-cols-3 gap-1 bg-gray-50 border border-gray-200 rounded-xl p-1 md:w-60">
+                                {[['All', 'All'], ['FN', 'FN'], ['AN', 'AN']].map(([value, label]) => (
+                                    <button key={value} onClick={() => setSessionFilter(value)} aria-pressed={sessionFilter === value} className={`py-1.5 rounded-lg text-xs font-bold transition-all ${sessionFilter === value ? 'bg-white text-gray-900 shadow-sm' : 'text-gray-500 hover:bg-white/60'}`}>{label}</button>
+                                ))}
+                            </div>
+                            <div className="relative flex-1 min-w-0">
+                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                                <input
+                                    type="text"
+                                    value={searchTerm}
+                                    onChange={(e) => setSearchTerm(e.target.value)}
+                                    placeholder="Search roll number..."
+                                    className="w-full pl-9 pr-8 py-2.5 rounded-xl border border-gray-200 bg-white text-sm font-semibold text-gray-700 outline-none focus:border-blue-400 focus:ring-2 focus:ring-blue-100 transition-all"
+                                />
+                                {searchTerm && (
+                                    <button onClick={() => setSearchTerm('')} aria-label="Clear search" className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
+                                        <X size={14} />
+                                    </button>
+                                )}
+                            </div>
+                            <button onClick={fetchBackups} disabled={isLoading} className="flex items-center justify-center gap-2 text-xs font-bold text-gray-600 bg-white border border-gray-200 px-4 py-2.5 rounded-xl shadow-sm hover:bg-gray-50 transition-colors disabled:opacity-60">
+                                <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} /> Refresh
+                            </button>
+                        </div>
                     </div>
-                </div>
+                )}
 
                 {/* Content */}
                 {isLoading ? (
@@ -626,58 +621,85 @@ const AttendanceBackupsPage = () => {
                         <p className="text-red-600 font-semibold mb-4">{error}</p>
                         <button onClick={fetchBackups} className="text-sm font-bold text-white bg-gray-900 px-5 py-2.5 rounded-xl">Retry</button>
                     </div>
+                ) : records.length === 0 ? (
+                    <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-12 text-center">
+                        <div className="w-16 h-16 rounded-full bg-gray-100 text-gray-400 flex items-center justify-center mx-auto mb-4"><Inbox className="w-8 h-8" /></div>
+                        <h3 className="text-xl font-bold text-gray-800 mb-1">No Attendance Backups</h3>
+                        <p className="text-sm text-gray-500 max-w-md mx-auto">No backup attendance records are currently available.</p>
+                        {emptyMessage && <p className="mt-2 text-xs font-medium text-gray-400">{emptyMessage}</p>}
+                    </div>
                 ) : visibleRecords.length === 0 ? (
-                    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-12 text-center text-gray-400">
+                    <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-12 text-center text-gray-400">
                         <Inbox className="w-10 h-10 mx-auto mb-3" />
-                        <p className="text-sm font-semibold">{searchTerm ? `No backups found for roll numbers matching "${searchTerm}".` : 'No backup records found.'}</p>
+                        <p className="text-sm font-semibold">{searchTerm ? `No backups found for roll numbers matching "${searchTerm}".` : 'No backups match the selected filters.'}</p>
                     </div>
                 ) : (
-                    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
-                        <div className="hidden md:grid grid-cols-[0.7fr_0.9fr_0.9fr_1.2fr_0.9fr_auto] gap-4 px-6 py-3 bg-gray-50 border-b border-gray-100 text-[11px] font-bold text-gray-400 uppercase tracking-wider">
-                            <span>Semester</span><span>Batch</span><span>Session</span><span>Date</span><span>Students</span><span className="text-right">Actions</span>
-                        </div>
-                        <div className="divide-y divide-gray-100">
-                            {visibleRecords.map(record => {
-                                const isPosted = postedKeys.has(record.key);
-                                const isResolving = resolvingKey === record.key;
-                                return (
-                                    <div key={record.key} className="grid grid-cols-2 md:grid-cols-[0.7fr_0.9fr_0.9fr_1.2fr_0.9fr_auto] gap-3 md:gap-4 px-4 md:px-6 py-4 items-center hover:bg-gray-50/60 transition-colors">
-                                        <span className="text-sm font-bold text-gray-800">Sem {record.sem}</span>
-                                        <span className="text-sm font-semibold text-gray-600">{record.batch}</span>
-                                        <span><SessionBadge session={record.session} /></span>
-                                        <span className="text-sm font-medium text-gray-600">{formatDate(record.date)}</span>
-
-                                        <button onClick={() => setPreviewRecord(record)} className="flex items-center gap-1.5 text-sm font-bold text-gray-700 bg-gray-50 hover:bg-gray-100 border border-gray-200 rounded-full px-3 py-1.5 w-fit transition-colors" title="Preview roll numbers">
-                                            <Users size={13} className="text-gray-400" /> {record.presentCount} <Eye size={13} className="text-gray-400 ml-0.5" />
-                                        </button>
-
-                                        <div className="flex justify-end items-center gap-2 col-span-2 md:col-span-1">
-                                            {isPosted ? (
-                                                <span className="flex items-center gap-1.5 text-xs font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                                                    <CheckCircle2 size={15} /> Posted
-                                                </span>
-                                            ) : (
-                                                <button
-                                                    onClick={() => handlePostAttendanceClick(record)}
-                                                    disabled={isResolving}
-                                                    title="Post this backup as official attendance"
-                                                    className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-500 hover:text-white border border-indigo-100 rounded-lg px-3 py-2 transition-colors disabled:opacity-50"
-                                                >
-                                                    {isResolving ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Post Attendance
-                                                </button>
-                                            )}
-                                            <button
-                                                onClick={() => setDeleteTarget(record)}
-                                                title="Delete Backup"
-                                                className="p-2 bg-red-50 text-red-500 hover:bg-red-500 hover:text-white rounded-lg border border-red-100 transition-colors"
-                                            >
-                                                <Trash2 size={16} />
-                                            </button>
+                    <div className="space-y-6">
+                        {groups.map(semGroup => (
+                            <section key={semGroup.sem} className="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden">
+                                <div className="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 bg-gray-50 border-b border-gray-100">
+                                    <h2 className="text-lg font-bold text-gray-900">Semester {semGroup.sem}</h2>
+                                    <span className="text-xs font-bold text-gray-500 bg-white border border-gray-200 px-3 py-1 rounded-full">{semGroup.count} backup{semGroup.count === 1 ? '' : 's'}</span>
+                                </div>
+                                <div className="p-4 sm:p-6 space-y-6">
+                                    {semGroup.sectors.map(sectorGroup => (
+                                        <div key={sectorGroup.sector}>
+                                            <div className="flex items-center gap-2 mb-3">
+                                                <span className="text-xs font-extrabold uppercase tracking-widest text-indigo-700 bg-indigo-50 border border-indigo-100 px-3 py-1 rounded-lg">Sector {sectorGroup.sector.toUpperCase()}</span>
+                                            </div>
+                                            <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                                                {sectorGroup.batches.map(batchGroup => (
+                                                    <div key={batchGroup.batch} className="min-w-0 rounded-2xl border border-gray-100 bg-gray-50/50 p-4">
+                                                        <h3 className="text-sm font-bold text-gray-800 mb-1">Batch {batchGroup.batch}</h3>
+                                                        <div className="divide-y divide-gray-100">
+                                                            {batchGroup.records.map(record => {
+                                                                const isPosted = postedKeys.has(record.key);
+                                                                const isResolving = resolvingKey === record.key;
+                                                                return (
+                                                                    <div key={record.key} className="py-3 flex flex-wrap items-center gap-x-4 gap-y-3 justify-between">
+                                                                        <div className="flex flex-wrap items-center gap-3 min-w-0">
+                                                                            <SessionBadge session={record.session} />
+                                                                            <span className="text-sm font-semibold text-gray-700">{formatDate(record.date)}</span>
+                                                                            <button onClick={() => setPreviewRecord(record)} className="flex items-center gap-1.5 text-sm font-bold text-gray-700 bg-white hover:bg-gray-100 border border-gray-200 rounded-full px-3 py-1.5 transition-colors">
+                                                                                <Users size={13} className="text-gray-400" /> {record.presentCount} present <Eye size={13} className="text-gray-400 ml-0.5" />
+                                                                            </button>
+                                                                        </div>
+                                                                        <div className="flex items-center gap-2 ml-auto">
+                                                                            {isPosted ? (
+                                                                                <span className="flex items-center gap-1.5 text-xs font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                                                                                    <CheckCircle2 size={15} /> Posted
+                                                                                </span>
+                                                                            ) : (
+                                                                                <button
+                                                                                    onClick={() => handlePostAttendanceClick(record)}
+                                                                                    disabled={isResolving}
+                                                                                    title="Post this backup as official attendance"
+                                                                                    className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 bg-indigo-50 hover:bg-indigo-500 hover:text-white border border-indigo-100 rounded-lg px-3 py-2 transition-colors disabled:opacity-60"
+                                                                                >
+                                                                                    {isResolving ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Post Attendance
+                                                                                </button>
+                                                                            )}
+                                                                            <button
+                                                                                onClick={() => setDeleteTarget(record)}
+                                                                                title="Delete Backup"
+                                                                                aria-label={`Delete backup ${record.batch} ${record.session} ${record.date}`}
+                                                                                className="p-2 bg-red-50 text-red-500 hover:bg-red-500 hover:text-white rounded-lg border border-red-100 transition-colors"
+                                                                            >
+                                                                                <Trash2 size={16} />
+                                                                            </button>
+                                                                        </div>
+                                                                    </div>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
                                         </div>
-                                    </div>
-                                );
-                            })}
-                        </div>
+                                    ))}
+                                </div>
+                            </section>
+                        ))}
                     </div>
                 )}
             </main>

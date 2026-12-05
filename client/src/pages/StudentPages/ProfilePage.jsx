@@ -6,12 +6,13 @@ import {
     User, CheckCircle, AlertTriangle, Info,
     Crown, Medal, Star, BarChart3, Gauge, 
     Edit2, Save, Link as LinkIcon, ArrowUpRight,
-    ListOrdered
+    ListOrdered, Code2, Layers
 } from 'lucide-react';
 
 import Header from '../../components/Header';
 import { useAuth } from '../../context/AuthContext'; 
 import Loader from '../../components/Loader';
+import { formatContext } from '../../utils/contextLabel';
 
 // --- ASSETS ---
 import lcImg from '../../assets/leetcode.webp';
@@ -20,6 +21,42 @@ import ccImg from '../../assets/codechef.png';
 import ghImg from '../../assets/github.png'; 
 
 const backendUrl = import.meta.env.VITE_BASE_URL;
+
+// --- RESPONSE HELPERS ---
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const toText = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+
+// Known platforms keep their friendly name/icon/link. Any other key the backend returns is still shown generically.
+const KNOWN_PLATFORMS = [
+    { id: 'leetcode', aliases: [], label: 'LeetCode', icon: lcImg, url: (h) => `https://leetcode.com/${h}/` },
+    { id: 'gfg', aliases: ['geeksforgeeks'], label: 'GeeksForGeeks', icon: gfgImg, url: (h) => `https://www.geeksforgeeks.org/user/${h}/` },
+    { id: 'codechef', aliases: [], label: 'CodeChef', icon: ccImg, url: (h) => `https://www.codechef.com/users/${h}` },
+    { id: 'github', aliases: [], label: 'GitHub', icon: ghImg, url: (h) => `https://github.com/${h}` }
+];
+const KNOWN_PLATFORM_KEYS = new Set(KNOWN_PLATFORMS.flatMap((p) => [p.id, ...p.aliases]));
+
+// codingProfile can be null; handles/scores are dynamic objects
+const normalizeCodingProfile = (cp) => {
+    const src = isPlainObject(cp) ? cp : {};
+    return {
+        handles: isPlainObject(src.handles) ? src.handles : {},
+        scores: isPlainObject(src.scores) ? src.scores : {},
+        totalScore: Number(src.totalScore) || 0
+    };
+};
+
+const toScoreText = (raw) => {
+    if (raw === null || raw === undefined || raw === '') return 'N/A';
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : 'N/A';
+};
+
+const toRankText = (raw) => (Number.isFinite(Number(raw)) && raw !== null && raw !== '' ? `#${Number(raw)}` : 'N/A');
+
+const toLabel = (key) => {
+    const t = String(key).trim();
+    return t ? t.charAt(0).toUpperCase() + t.slice(1) : 'Unknown';
+};
 
 // --- SUB-COMPONENTS ---
 
@@ -142,16 +179,20 @@ const UpdateHandlesModal = ({ isOpen, onClose, currentHandles, onUpdateSuccess }
     const [handles, setHandles] = useState({
         leetcode: '', gfg: '', codechef: '', github: ''
     });
+    // Unknown/new platform handles are not editable here, but must survive the update.
+    const extraHandles = Object.fromEntries(
+        Object.entries(isPlainObject(currentHandles) ? currentHandles : {}).filter(([k]) => !['leetcode', 'gfg', 'codechef', 'github'].includes(k))
+    );
     const [isLoading, setIsLoading] = useState(false);
     const [apiMessage, setApiMessage] = useState({ type: '', text: '' });
 
     useEffect(() => {
-        if (isOpen && currentHandles) {
+        if (isOpen && isPlainObject(currentHandles)) {
             setHandles({
-                leetcode: currentHandles.leetcode || '',
-                gfg: currentHandles.gfg || '',
-                codechef: currentHandles.codechef || '',
-                github: currentHandles.github || ''
+                leetcode: toText(currentHandles.leetcode),
+                gfg: toText(currentHandles.gfg),
+                codechef: toText(currentHandles.codechef),
+                github: toText(currentHandles.github)
             });
             setApiMessage({ type: '', text: '' });
             setIsLoading(false); // --- FIX 1: Reset loading state when modal opens ---
@@ -166,7 +207,13 @@ const UpdateHandlesModal = ({ isOpen, onClose, currentHandles, onUpdateSuccess }
         setApiMessage({ type: '', text: '' });
 
         try {
-            const payload = { handles: handles };
+            // Existing handles are carried over (including unknown platforms); an emptied field is still sent so it can be cleared.
+            const sentHandles = { ...extraHandles };
+            Object.entries(handles).forEach(([key, value]) => {
+                const trimmed = value.trim();
+                if (trimmed || key in (isPlainObject(currentHandles) ? currentHandles : {})) sentHandles[key] = trimmed;
+            });
+            const payload = { handles: sentHandles };
 
             const response = await fetch(`${backendUrl}/api/student/update-coding-handles`, {
                 method: 'PATCH',
@@ -175,25 +222,25 @@ const UpdateHandlesModal = ({ isOpen, onClose, currentHandles, onUpdateSuccess }
                 credentials: "include"
             });
 
-            const result = await response.json();
+            let result = null;
+            try { result = await response.json(); } catch { /* non-JSON body */ }
 
             if (!response.ok) {
-                setApiMessage({ type: 'error', text: result.message || 'Failed to update handles' });
+                const backendMessage = [result?.message, result?.error].find((m) => typeof m === 'string' && m.trim());
+                setApiMessage({ type: 'error', text: backendMessage || 'Failed to update handles' });
                 setIsLoading(false);
                 return;
             }
 
             setApiMessage({ type: 'success', text: 'Handles updated successfully!' });
-            
-            if (result.codingProfile) {
-                setTimeout(() => {
-                    onUpdateSuccess(result.codingProfile);
-                    onClose();
-                    setIsLoading(false); // Ensure loading is off after close
-                }, 1000);
-            } else {
-                setIsLoading(false);
-            }
+
+            // Prefer the backend's codingProfile; fall back to what was just saved
+            const updatedProfile = isPlainObject(result?.codingProfile) ? result.codingProfile : { handles: sentHandles };
+            setTimeout(() => {
+                onUpdateSuccess(updatedProfile);
+                onClose();
+                setIsLoading(false); // Ensure loading is off after close
+            }, 1000);
 
         } catch (error) {
             console.error(error);
@@ -408,18 +455,18 @@ const FullScreenQRCodeModal = ({ isOpen, onClose, qrImage, profilePhoto, name, r
             <div className="bg-gradient-to-br from-white to-gray-50 p-6 sm:p-10 rounded-3xl shadow-2xl w-full max-w-sm sm:max-w-md lg:max-w-4xl text-gray-800 flex flex-col lg:flex-row items-center gap-6 lg:gap-12 border border-gray-200">
                 <div className="w-full lg:w-1/3 flex flex-col items-center text-center">
                     <div className="relative mb-4">
-                        <img src={profilePhoto} alt="Profile" className="w-32 h-32 sm:w-40 sm:h-40 rounded-full border-4 border-blue-200 shadow-2xl object-cover"
-                            onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${name.replace(/ /g, '+')}&background=BFDBFE&color=1E3A8A&font-size=0.4&rounded=true&size=160`; }}
+                        <img src={profilePhoto || undefined} alt="Profile" className="w-32 h-32 sm:w-40 sm:h-40 rounded-full border-4 border-blue-200 shadow-2xl object-cover"
+                            onError={(e) => { e.target.onerror = null; e.target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(name || rollNo || 'Student')}&background=BFDBFE&color=1E3A8A&font-size=0.4&rounded=true&size=160`; }}
                         />
                        
                     </div>
                     <div className="space-y-1">
-                        <h2 className="text-xl sm:text-2xl font-bold text-gray-800">{name}</h2>
+                        <h2 className="text-xl sm:text-2xl font-bold text-gray-800">{name || rollNo}</h2>
                         <div className="flex items-center justify-center gap-2 text-gray-600">
                             <p className="text-sm sm:text-md font-mono">{rollNo}</p>
                         </div>
                         <div className="flex items-center justify-center gap-2">
-                            <span className="bg-blue-100 text-blue-800 font-semibold px-2 py-1 rounded-full text-xs">{batch}</span>
+                            {batch && <span className="bg-blue-100 text-blue-800 font-semibold px-2 py-1 rounded-full text-xs">{batch}</span>}
                         </div>
                     </div>
                 </div>
@@ -445,6 +492,7 @@ const ProfilePage = () => {
 
     const [userData, setUserData] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [error, setError] = useState(null);
     const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
     const [isHandlesModalOpen, setIsHandlesModalOpen] = useState(false);
     const [animate, setAnimate] = useState(false);
@@ -469,42 +517,67 @@ const ProfilePage = () => {
 
         const fetchProfileData = async () => {
             try {
-                // Modified: Wait for both the API call AND a 2.5 second timer
-                const [response, _] = await Promise.all([
-                    fetch(`${backendUrl}/api/student/get-profile-data?rollno=${user.username}`, {
+                const [response] = await Promise.all([
+                    fetch(`${backendUrl}/api/student/get-profile-data`, {
                         method: 'GET',
                         headers: { 'Content-Type': 'application/json' },
                         credentials: "include",
                     }),
-                    new Promise(resolve => setTimeout(resolve, 1000)) // 2.5 seconds delay
+                    new Promise(resolve => setTimeout(resolve, 1000))
                 ]);
+
+                let data = null;
+                try { data = await response.json(); } catch { /* non-JSON body */ }
 
                 if (response.status === 401 || response.status === 403) {
                     logout();
                     return;
                 }
 
-                if (!response.ok) throw new Error("Failed to fetch profile");
-
-                const data = await response.json();
-                
-                if (data.student) {
-                    setUserData({
-                        name: data.student.name,
-                        rollNo: data.student.rollno,
-                        branch: data.student.branch,
-                        batch: data.student.batch,
-                        email: data.student.email,
-                        sem: data.student.currentSem || data.student.sem || "VI", 
-                        qrImage: data.student.qrLink,
-                        profilePhoto: `https://iare-data.s3.ap-south-1.amazonaws.com/uploads/STUDENTS/${data.student.rollno}/${data.student.rollno}.jpg`,
-                        codingProfile: data.codingProfile || { handles: {}, scores: {}, totalScore: 0 },
-                        globalRank: data.globalrank,
-                        batchRank: data.batchrank
-                    });
+                if (!response.ok) {
+                    const backendMessage = [data?.error, data?.message].find((m) => typeof m === 'string' && m.trim());
+                    if (backendMessage && /re-?login/i.test(backendMessage)) {
+                        logout();
+                        return;
+                    }
+                    setError(backendMessage || `Couldn't load your profile (status ${response.status}).`);
+                    return;
                 }
+
+                if (!isPlainObject(data) || !isPlainObject(data.student)) {
+                    console.error('Profile: unexpected response shape', data);
+                    setError("Received an unexpected response from the server.");
+                    return;
+                }
+
+                const student = data.student;
+                const rollNo = toText(student.rollno);
+                const name = toText(student.name);
+
+                // "SECTOR · BATCH" per assignment; falls back to the single batch field
+                const assignments = (Array.isArray(student.batches) ? student.batches : [])
+                    .filter(isPlainObject)
+                    .map((b) => formatContext({ sem: student.sem, sector: b.sector, batch: b.batch }))
+                    .filter(Boolean);
+                const batchLabels = assignments.length > 0 ? assignments : (toText(student.batch) ? [toText(student.batch)] : []);
+
+                setUserData({
+                    name,
+                    rollNo,
+                    branch: toText(student.branch),
+                    section: toText(student.section),
+                    batchLabels,
+                    email: toText(student.email),
+                    sem: toText(student.sem),
+                    qrImage: toText(student.qrLink),
+                    profilePhoto: rollNo ? `https://iare-data.s3.ap-south-1.amazonaws.com/uploads/STUDENTS/${encodeURIComponent(rollNo)}/${encodeURIComponent(rollNo)}.jpg` : '',
+                    codingProfile: normalizeCodingProfile(data.codingProfile),
+                    globalRank: data.globalrank ?? null,
+                    batchRank: data.batchrank ?? null
+                });
             } catch (err) {
                 console.error("Fetch profile error:", err);
+                setError("Couldn't load your profile. Check your connection and try again.");
             } finally {
                 setLoading(false);
             }
@@ -513,20 +586,56 @@ const ProfilePage = () => {
     }, [user, navigate, logout]);
 
     const handleHandlesUpdate = (updatedCodingProfile) => {
-        setUserData(prev => ({
-            ...prev,
-            codingProfile: {
-                ...prev.codingProfile,
-                handles: updatedCodingProfile.handles || prev.codingProfile.handles
-            }
-        }));
+        setUserData(prev => {
+            if (!prev) return prev;
+            const incoming = isPlainObject(updatedCodingProfile) ? updatedCodingProfile : {};
+            return {
+                ...prev,
+                codingProfile: {
+                    handles: isPlainObject(incoming.handles) ? incoming.handles : prev.codingProfile.handles,
+                    scores: isPlainObject(incoming.scores) ? incoming.scores : prev.codingProfile.scores,
+                    totalScore: incoming.totalScore !== undefined ? (Number(incoming.totalScore) || 0) : prev.codingProfile.totalScore
+                }
+            };
+        });
     };
 
     if (loading) {
         return <Loader />;
     }
 
-    if (!userData) return null;
+    if (!userData) {
+        return error ? (
+            <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] p-4">
+                <div className="bg-white p-8 rounded-2xl shadow-xl text-center max-w-md">
+                    <div className="bg-red-100 p-4 rounded-full w-16 h-16 flex items-center justify-center mx-auto mb-4">
+                        <AlertTriangle className="w-8 h-8 text-red-600" />
+                    </div>
+                    <h2 className="text-xl font-bold text-gray-900 mb-2">Something went wrong</h2>
+                    <p className="text-gray-600 mb-6">{error}</p>
+                    <button onClick={() => window.location.reload()} className="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium">
+                        Try Again
+                    </button>
+                </div>
+            </div>
+        ) : null;
+    }
+
+    const { handles: codingHandles, scores: codingScores } = userData.codingProfile;
+    const avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(userData.name || userData.rollNo || 'Student')}&background=1F2937&color=BFDBFE&font-size=0.4&rounded=true&size=176`;
+
+    // Known platforms first (always shown, "Not Linked" when empty), then any other platform the backend returned
+    const platformCards = [
+        ...KNOWN_PLATFORMS.map((p) => {
+            const keys = [p.id, ...p.aliases];
+            const handle = toText(codingHandles[keys.find((k) => toText(codingHandles[k]))]);
+            const scoreKey = keys.find((k) => codingScores[k] !== undefined && codingScores[k] !== null);
+            return { id: p.id, label: p.label, icon: p.icon, isImage: true, handle, score: toScoreText(codingScores[scoreKey]), url: handle ? p.url(encodeURIComponent(handle)) : null };
+        }),
+        ...[...new Set([...Object.keys(codingHandles), ...Object.keys(codingScores)])]
+            .filter((k) => !KNOWN_PLATFORM_KEYS.has(k))
+            .map((k) => ({ id: k, label: toLabel(k), icon: <Code2 />, isImage: false, handle: toText(codingHandles[k]), score: toScoreText(codingScores[k]), url: null }))
+    ];
 
     return (
         <div className="min-h-screen text-gray-800 font-sans bg-gradient-to-br from-[#F0F2F5] to-[#E5E7EB] overflow-x-hidden">
@@ -545,27 +654,37 @@ const ProfilePage = () => {
                         <div className="flex flex-col lg:flex-row items-center justify-between w-full max-w-7xl mx-auto gap-12 lg:gap-16">
                             <div className="flex flex-col lg:flex-row items-center gap-8 text-white">
                                 <div className="relative flex-shrink-0">
-                                    <img src={userData.profilePhoto} alt="Profile" className="w-44 h-44 rounded-full border-4 border-white/30 shadow-2xl object-cover"
-                                        onError={(e) => { e.target.src = `https://ui-avatars.com/api/?name=${userData.name.replace(/ /g, '+')}&background=1F2937&color=BFDBFE&font-size=0.4&rounded=true&size=176`; }}
+                                    <img src={userData.profilePhoto || avatarUrl} alt="Profile" className="w-44 h-44 rounded-full border-4 border-white/30 shadow-2xl object-cover"
+                                        onError={(e) => { e.target.onerror = null; e.target.src = avatarUrl; }}
                                     />
                                 </div>
                                 <div className="flex-grow text-center lg:text-left space-y-4">
                                     <div>
-                                        <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold mb-2">{userData.name}</h1>
+                                        <h1 className="text-3xl sm:text-4xl lg:text-5xl font-bold mb-2">{userData.name || userData.rollNo}</h1>
                                         <div className="flex items-center justify-center lg:justify-start gap-2 mb-4">
                                             <Users className="w-5 h-5 text-blue-300" />
                                             <p className="text-blue-300 font-mono text-lg sm:text-xl">{userData.rollNo}</p>
                                         </div>
                                     </div>
                                     <div className="flex flex-wrap gap-3 justify-center lg:justify-start">
-                                        <div className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
-                                            <GraduationCap className="w-4 h-4" />
-                                            <span className="text-sm font-medium">{userData.branch}</span>
-                                        </div>
-                                        <div className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
-                                            <Users className="w-4 h-4" />
-                                            <span className="text-sm font-medium">{userData.batch}</span>
-                                        </div>
+                                        {userData.branch && (
+                                            <div className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
+                                                <GraduationCap className="w-4 h-4" />
+                                                <span className="text-sm font-medium">{userData.branch}</span>
+                                            </div>
+                                        )}
+                                        {userData.section && (
+                                            <div className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
+                                                <Layers className="w-4 h-4" />
+                                                <span className="text-sm font-medium">Section {userData.section}</span>
+                                            </div>
+                                        )}
+                                        {userData.batchLabels.map((label) => (
+                                            <div key={label} className="flex items-center gap-2 bg-white/10 px-4 py-2 rounded-full backdrop-blur-sm">
+                                                <Users className="w-4 h-4" />
+                                                <span className="text-sm font-medium">{label}</span>
+                                            </div>
+                                        ))}
                                     </div>
                                     
                                     <div className="pt-2 flex justify-center lg:justify-start">
@@ -578,16 +697,22 @@ const ProfilePage = () => {
                             </div>
                             <div className="flex flex-col items-center gap-4 text-white text-center flex-shrink-0 mt-8 lg:mt-0">
                                 <div className="p-4 bg-white rounded-2xl shadow-lg border-2 border-gray-200">
-                                    <img src={userData.qrImage} alt="QR Code" className="w-48 h-48 rounded-xl" draggable="false"
-                                        onError={(e) => { e.target.src = 'https://placehold.co/192x192/f8fafc/64748b?text=QR+Error'; }}
-                                    />
+                                    {userData.qrImage ? (
+                                        <img src={userData.qrImage} alt="QR Code" className="w-48 h-48 rounded-xl" draggable="false"
+                                            onError={(e) => { e.target.onerror = null; e.target.src = 'https://placehold.co/192x192/f8fafc/64748b?text=QR+Error'; }}
+                                        />
+                                    ) : (
+                                        <div className="w-48 h-48 rounded-xl bg-gray-50 flex items-center justify-center text-gray-500 text-sm font-medium text-center px-4">
+                                            QR code unavailable
+                                        </div>
+                                    )}
                                 </div>
                                 <div className="max-w-xs">
                                     <p className="text-xs text-gray-400 mt-1">
                                         👉 Note: This QR code updates in real time for maximum security.
                                     </p>
                                 </div>
-                                <button onClick={() => setIsFullScreenQrOpen(true)} className="mt-2 flex items-center gap-2 w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 px-4 rounded-lg transition-all duration-200 text-sm justify-center shadow-lg shadow-blue-600/30">
+                                <button onClick={() => setIsFullScreenQrOpen(true)} disabled={!userData.qrImage} className="mt-2 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 w-full bg-blue-600 hover:bg-blue-700 text-white font-semibold py-3 px-4 rounded-lg transition-all duration-200 text-sm justify-center shadow-lg shadow-blue-600/30">
                                     <Maximize size={16} />
                                    Open Fullscreen QR
 
@@ -621,16 +746,18 @@ const ProfilePage = () => {
   <ProfileDetailCard 
     icon={<ListOrdered />} 
     label="Global Rank" 
-    value={`#${userData.globalRank}`} 
+    value={toRankText(userData.globalRank)} 
     variant="primary"
   />
 
-  <ProfileDetailCard 
-    icon={<Users />} 
-    label="Batch Rank" 
-    value={`#${userData.batchRank}`} 
-    variant="secondary"
-  />
+  {userData.batchRank !== null && (
+    <ProfileDetailCard 
+      icon={<Users />} 
+      label="Batch Rank" 
+      value={toRankText(userData.batchRank)} 
+      variant="secondary"
+    />
+  )}
 
   <ProfileDetailCard 
     icon={<Gauge />} 
@@ -645,38 +772,17 @@ const ProfilePage = () => {
                             <LinkIcon size={20} className="text-blue-500" /> Linked Coding Platforms
                         </h3>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                            <ProfileDetailCard 
-                                icon={lcImg}
-                                isImage={true} 
-                                label="LeetCode" 
-                                value={userData.codingProfile.scores.leetcode || 'N/A'} 
-                                description={userData.codingProfile.handles.leetcode ? `@${userData.codingProfile.handles.leetcode}` : 'Not Linked'}
-                                redirectUrl={userData.codingProfile.handles.leetcode ? `https://leetcode.com/${userData.codingProfile.handles.leetcode}/` : null}
-                            />
-                            <ProfileDetailCard 
-                                icon={gfgImg}
-                                isImage={true}
-                                label="GeeksForGeeks" 
-                                value={userData.codingProfile.scores.gfg || 'N/A'} 
-                                description={userData.codingProfile.handles.gfg ? `@${userData.codingProfile.handles.gfg}` : 'Not Linked'}
-                                redirectUrl={userData.codingProfile.handles.gfg ? `https://www.geeksforgeeks.org/user/${userData.codingProfile.handles.gfg}/` : null}
-                            />
-                            <ProfileDetailCard 
-                                icon={ccImg}
-                                isImage={true}
-                                label="CodeChef" 
-                                value={userData.codingProfile.scores.codechef || 'N/A'} 
-                                description={userData.codingProfile.handles.codechef ? `@${userData.codingProfile.handles.codechef}` : 'Not Linked'}
-                                redirectUrl={userData.codingProfile.handles.codechef ? `https://www.codechef.com/users/${userData.codingProfile.handles.codechef}` : null}
-                            />
-                            <ProfileDetailCard 
-                                icon={ghImg}
-                                isImage={true}
-                                label="GitHub" 
-                                value={userData.codingProfile.scores.github || 'N/A'} 
-                                description={userData.codingProfile.handles.github ? `@${userData.codingProfile.handles.github}` : 'Not Linked'}
-                                redirectUrl={userData.codingProfile.handles.github ? `https://github.com/${userData.codingProfile.handles.github}` : null}
-                            />
+                            {platformCards.map((platform) => (
+                                <ProfileDetailCard 
+                                    key={platform.id}
+                                    icon={platform.icon}
+                                    isImage={platform.isImage} 
+                                    label={platform.label} 
+                                    value={platform.score} 
+                                    description={platform.handle ? `@${platform.handle}` : 'Not Linked'}
+                                    redirectUrl={platform.url}
+                                />
+                            ))}
                         </div>
                     </section>
 
@@ -695,7 +801,7 @@ const ProfilePage = () => {
                 currentHandles={userData.codingProfile.handles}
                 onUpdateSuccess={handleHandlesUpdate}
             />
-            <FullScreenQRCodeModal isOpen={isFullScreenQrOpen} onClose={() => setIsFullScreenQrOpen(false)} qrImage={userData.qrImage} profilePhoto={userData.profilePhoto} name={userData.name} rollNo={userData.rollNo} batch={userData.batch} />
+            <FullScreenQRCodeModal isOpen={isFullScreenQrOpen} onClose={() => setIsFullScreenQrOpen(false)} qrImage={userData.qrImage} profilePhoto={userData.profilePhoto || avatarUrl} name={userData.name} rollNo={userData.rollNo} batch={userData.batchLabels.join(', ')} />
         </div>
     );
 };

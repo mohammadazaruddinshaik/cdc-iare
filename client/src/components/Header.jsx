@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { 
     User, LogOut, Menu, X, ChevronDown, ShieldCheck, 
@@ -47,10 +48,40 @@ const Header = ({ animate, qrCode }) => {
         };
     }, [isMobileMenuOpen]);
 
-    // Close menu on navigation
+    // Close transient menus on navigation
     useEffect(() => {
         setIsMobileMenuOpen(false);
+        setIsProfileDropdownOpen(false);
     }, [location.pathname]);
+
+    // Profile dropdown closes on outside click / Escape; mobile menu closes on Escape
+    const profileRef = useRef(null);
+    const dropdownRef = useRef(null);
+    const [dropdownPos, setDropdownPos] = useState({ top: 0, right: 8 });
+    useEffect(() => {
+        if (!isProfileDropdownOpen && !isMobileMenuOpen) return undefined;
+        const handlePointerDown = (event) => {
+            const inside = (profileRef.current && profileRef.current.contains(event.target)) || (dropdownRef.current && dropdownRef.current.contains(event.target));
+            if (isProfileDropdownOpen && !inside) setIsProfileDropdownOpen(false);
+        };
+        const closeProfile = () => setIsProfileDropdownOpen(false);
+        const handleKeyDown = (event) => {
+            if (event.key === 'Escape') {
+                setIsProfileDropdownOpen(false);
+                setIsMobileMenuOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handlePointerDown);
+        document.addEventListener('keydown', handleKeyDown);
+        window.addEventListener('resize', closeProfile);
+        window.addEventListener('scroll', closeProfile, { passive: true });
+        return () => {
+            document.removeEventListener('mousedown', handlePointerDown);
+            document.removeEventListener('keydown', handleKeyDown);
+            window.removeEventListener('resize', closeProfile);
+            window.removeEventListener('scroll', closeProfile);
+        };
+    }, [isProfileDropdownOpen, isMobileMenuOpen]);
 
     useEffect(() => {
         setImgError(false);
@@ -58,7 +89,7 @@ const Header = ({ animate, qrCode }) => {
 
     // Data Parsing
     const displayName = user?.username || 'Guest';
-    const displayRole = user?.role ? user.role.toUpperCase() : 'VISITOR';
+    const displayRole = user?.role ? user.role.replace(/_/g, ' ').toUpperCase() : 'VISITOR';
     
     // Navigation Config
     let navLinks = [];
@@ -74,18 +105,19 @@ const Header = ({ animate, qrCode }) => {
             { path: '/leaderboard', label: 'Leaderboard', icon: <ListOrdered size={iconSize} /> },
             { path: '/faculty/timetable', label: 'Schedule', icon: <CalendarDays size={iconSize} /> },
             { path: '/faculty/students', label: 'Attendance', icon: <History size={iconSize} /> },
+            { path: '/faculty/announcements', label: 'Announcements', icon: <Megaphone size={iconSize} /> },
          ]
     } else if (user?.role === 'student') {
         dashboardPath = '/student/dashboard';
         profilePath = '/student/profile';
         navLinks = [
             { path: dashboardPath, label: 'Dashboard', icon: <LayoutDashboard size={iconSize} /> },
-            { path: '/leaderboard', label: 'Leaderboard', icon: <ListOrdered size={iconSize} /> },
+            // { path: '/leaderboard', label: 'Leaderboard', icon: <ListOrdered size={iconSize} /> },
             { path: '/timetable', label: 'Schedule', icon: <Timer size={iconSize} /> },            
             { path: '/logs', label: 'Logs', icon: <History size={18} />, primary: true },
             { path: '/inbox', label: 'Inbox', icon: <InboxIcon size={iconSize} /> },
         ];
-    } else if (user?.role === 'admin') {
+    } else if (user?.role === 'SECTOR_ADMIN') {
         dashboardPath = '/admin/dashboard';
         profilePath = '/admin/profile';
         navLinks = [
@@ -94,6 +126,12 @@ const Header = ({ animate, qrCode }) => {
             { path: '/admin/timetable', label: 'Schedules', icon: <CalendarDays size={iconSize} /> },
             { path: '/admin/attendance', label: 'Attendance', icon: <History size={iconSize} /> },
             { path: '/admin/announcements', label: 'Notices', icon: <Megaphone size={iconSize} /> },
+        ];
+    } else if (user?.role === 'SUPER_ADMIN') {
+        dashboardPath = '/super-admin/dashboard';
+        profilePath = dashboardPath;
+        navLinks = [
+            { path: dashboardPath, label: 'Dashboard', icon: <LayoutDashboard size={iconSize} /> },
         ];
     } else if (user?.role === 'guest_faculty') {
         dashboardPath = '/guest/dashboard';
@@ -108,16 +146,19 @@ const Header = ({ animate, qrCode }) => {
         ];
     }
 
+    const toggleProfileDropdown = () => {
+        if (!isProfileDropdownOpen && profileRef.current) {
+            const rect = profileRef.current.getBoundingClientRect();
+            setDropdownPos({ top: rect.bottom + 8, right: Math.max(window.innerWidth - rect.right, 8) });
+        }
+        setIsProfileDropdownOpen((open) => !open);
+    };
+
     const handleLogout = () => {
         logout();
         localStorage.removeItem('cachedStudentQR'); 
         setIsMobileMenuOpen(false);
         navigate('/');
-    };
-
-    const handleProfileNavigate = () => {
-        setIsProfileDropdownOpen(false); 
-        navigate(profilePath);
     };
 
     const isParentActive = (children) => children?.some(child => location.pathname === child.path);
@@ -148,14 +189,14 @@ const Header = ({ animate, qrCode }) => {
                             if (link.children) {
                                 const isActive = isParentActive(link.children);
                                 return (
-                                    <div key={idx} className="relative group z-[1000]">
+                                    <div key={idx} className="relative group z-50">
                                         <button className={`relative py-2 text-sm tracking-wide transition-colors flex items-center gap-2 ${isActive ? 'text-white font-bold' : 'text-gray-400 hover:text-white font-medium'}`}>
                                             <span className={`transition-colors duration-300 ${isActive ? 'text-blue-400' : 'text-gray-500 group-hover:text-blue-400'}`}>{link.icon}</span>
                                             {link.label}
                                             <ChevronDown size={14} className={`transition-transform duration-300 group-hover:rotate-180 ${isActive ? 'text-blue-400' : 'text-gray-500'}`} />
                                             <span className={`absolute bottom-0 left-0 h-0.5 bg-blue-400 transition-all duration-300 ${isActive ? 'w-full' : 'w-0 group-hover:w-full'}`}></span>
                                         </button>
-                                        <div className="absolute top-full left-0 pt-4 w-56 opacity-0 translate-y-2 invisible group-hover:opacity-100 group-hover:translate-y-0 group-hover:visible transition-all duration-300 ease-out z-[1001]">
+                                        <div className="absolute top-full left-0 pt-4 w-56 opacity-0 translate-y-2 invisible group-hover:opacity-100 group-hover:translate-y-0 group-hover:visible transition-all duration-300 ease-out z-50">
                                             <div className="bg-[#0F172A] rounded-xl shadow-2xl border border-white/10 overflow-hidden ring-1 ring-black/50 p-2">
                                                 {link.children.map((child, cIdx) => (
                                                     <Link key={cIdx} to={child.path} className={`flex items-center gap-3 px-4 py-2.5 text-sm rounded-lg transition-colors ${location.pathname === child.path ? 'bg-blue-600/10 text-blue-400' : 'text-gray-300 hover:bg-white/5 hover:text-white'}`}>
@@ -190,8 +231,10 @@ const Header = ({ animate, qrCode }) => {
                     
                     {/* Mobile Toggle Button */}
                     <button 
-                        onClick={() => setIsMobileMenuOpen(true)}
-                        className="lg:hidden relative group p-2 rounded-full hover:bg-white/10 transition-colors z-[1001]"
+                        onClick={() => { setIsProfileDropdownOpen(false); setIsMobileMenuOpen(true); }}
+                        className="lg:hidden relative group p-2 rounded-full hover:bg-white/10 transition-colors"
+                        aria-expanded={isMobileMenuOpen}
+                        aria-label="Open menu"
                     >
                         <span className="sr-only">Open Menu</span>
                         <div className="flex flex-col gap-1.5 items-end">
@@ -202,13 +245,17 @@ const Header = ({ animate, qrCode }) => {
 
                     {/* Desktop Profile Wrapper */}
                     <div 
-                        className="relative hidden lg:block z-[1000]"
-                        onMouseEnter={() => setIsProfileDropdownOpen(true)}
-                        onMouseLeave={() => setIsProfileDropdownOpen(false)}
+                        ref={profileRef}
+                        className="relative hidden lg:block z-50"
                     >
                         {/* Profile Trigger */}
                         <div 
-                            onClick={handleProfileNavigate}
+                            role="button"
+                            tabIndex={0}
+                            aria-haspopup="menu"
+                            aria-expanded={isProfileDropdownOpen}
+                            onClick={toggleProfileDropdown}
+                            onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleProfileDropdown(); } }}
                             className={`flex items-center gap-3 pl-1 pr-3 py-1 rounded-full cursor-pointer transition-all duration-300 border backdrop-blur-md ${
                                 isProfileDropdownOpen || isProfileActive
                                 ? 'bg-white/10 border-white/20 shadow-lg' 
@@ -227,9 +274,10 @@ const Header = ({ animate, qrCode }) => {
                             <ChevronDown size={14} className={`text-gray-400 transition-transform duration-300 hidden lg:block ${isProfileDropdownOpen ? 'rotate-180' : ''}`} />
                         </div>
 
-                        {/* --- ENHANCED DROPDOWN MENU --- */}
-                        <div className={`absolute top-full right-0 pt-3 w-80 origin-top-right transition-all duration-300 ease-out z-[1001] ${isProfileDropdownOpen ? 'opacity-100 translate-y-0 visible' : 'opacity-0 -translate-y-2 invisible'}`}>
-                            <div className="bg-[#0f172a] rounded-2xl shadow-[0_20px_50px_-12px_rgba(0,0,0,0.9)] border border-white/10 overflow-hidden ring-1 ring-white/5">
+                        {/* Profile dropdown: portaled so page stacking contexts can never cover it */}
+                        {isProfileDropdownOpen && createPortal(
+                            <div ref={dropdownRef} role="menu" style={{ top: dropdownPos.top, right: dropdownPos.right }} className="fixed z-50 w-80 max-w-[calc(100vw-1rem)]">
+                                <div className="bg-[#0f172a] rounded-2xl shadow-[0_20px_50px_-12px_rgba(0,0,0,0.9)] border border-white/10 overflow-hidden ring-1 ring-white/5">
                                 
                                 {activeQR && user?.role === 'student' ? (
                                     // DIGITAL ID CARD MODE
@@ -276,7 +324,9 @@ const Header = ({ animate, qrCode }) => {
                                     </button>
                                 </div>
                             </div>
-                        </div>
+                            </div>,
+                            document.body
+                        )}
                     </div>
 
                     {/* Quick Logout (Desktop) */}
@@ -292,123 +342,128 @@ const Header = ({ animate, qrCode }) => {
                 </div>
             </div>
 
-            {/* ==================================================================
-               🌟 SOLID FULLSCREEN MOBILE MENU (Z-Index 9999) 🌟
-               ================================================================== */}
-            <div 
-                className={`lg:hidden fixed inset-0 z-[9999] bg-[#050B14]/95 backdrop-blur-xl transition-all duration-500 ease-[cubic-bezier(0.32,0.72,0,1)] ${
-                    isMobileMenuOpen ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'
-                }`}
-            >
-                {/* Ambient Glow Effects */}
-                <div className="absolute top-[-20%] right-[-20%] w-[500px] h-[500px] bg-blue-900/20 rounded-full blur-[120px] pointer-events-none"></div>
-                <div className="absolute bottom-[-10%] left-[-10%] w-[400px] h-[400px] bg-indigo-900/20 rounded-full blur-[100px] pointer-events-none"></div>
+            {/* Full-screen mobile menu. Portaled to <body> so page stacking contexts can never cover it. */}
+            {createPortal(
+                <div
+                    className={`lg:hidden fixed inset-0 z-50 bg-[#050B14]/95 backdrop-blur-xl transition-all duration-500 ease-[cubic-bezier(0.32,0.72,0,1)] ${
+                        isMobileMenuOpen ? 'opacity-100 visible' : 'opacity-0 invisible pointer-events-none'
+                    }`}
+                    aria-hidden={!isMobileMenuOpen}
+                >
+                    {/* Ambient Glow Effects */}
+                    <div className="absolute top-[-20%] right-[-20%] w-[500px] h-[500px] bg-blue-900/20 rounded-full blur-[120px] pointer-events-none"></div>
+                    <div className="absolute bottom-[-10%] left-[-10%] w-[400px] h-[400px] bg-indigo-900/20 rounded-full blur-[100px] pointer-events-none"></div>
 
-                <div className="relative h-full flex flex-col px-6 py-4">
-                    
-                    {/* Header: Logo & X */}
-                    <div className="flex items-center justify-between mb-8">
-                        <img src={IARELogo} alt="IARE" className="h-10 w-auto opacity-100" />
-                        <button 
-                            onClick={() => setIsMobileMenuOpen(false)}
-                            className="w-10 h-10 flex items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 border border-white/10 transition-transform active:scale-90"
-                        >
-                            <X size={24} />
-                        </button>
-                    </div>
+                    <div className="relative h-full flex flex-col px-6 py-4">
 
-                    {/* Navigation Links */}
-                    <div className="flex-1 overflow-y-auto no-scrollbar">
-                        <nav className="flex flex-col space-y-6">
-                            {navLinks.map((navLink, idx) => {
-                                if (navLink.label === 'Leaderboard') return null;
-
-                                const transitionStyle = { transitionDelay: `${100 + (idx * 50)}ms` };
-                                const isOpenClass = isMobileMenuOpen ? 'translate-y-0 opacity-100' : 'translate-y-8 opacity-0';
-
-                                if (navLink.children) {
-                                    return (
-                                        <div 
-                                            key={idx} 
-                                            className={`flex flex-col items-start w-full gap-3 transition-all duration-500 ease-out ${isOpenClass}`}
-                                            style={transitionStyle}
-                                        >
-                                            <div className="text-xs font-bold text-blue-500 uppercase tracking-[0.2em] opacity-80 pl-1">
-                                                {navLink.label}
-                                            </div>
-                                            <div className="flex flex-col gap-4 pl-1 border-l-2 border-white/10 ml-1">
-                                                {navLink.children.map((child, cIdx) => (
-                                                    <Link
-                                                        key={cIdx}
-                                                        to={child.path}
-                                                        onClick={() => setIsMobileMenuOpen(false)}
-                                                        className={`text-2xl font-bold text-left transition-all duration-300 pl-4 ${
-                                                            location.pathname === child.path 
-                                                            ? 'text-white' 
-                                                            : 'text-gray-500 hover:text-gray-300'
-                                                        }`}
-                                                    >
-                                                        {child.label}
-                                                    </Link>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    );
-                                }
-
-                                return (
-                                    <Link
-                                        key={idx}
-                                        to={navLink.path}
-                                        onClick={() => setIsMobileMenuOpen(false)}
-                                        className={`block text-4xl font-black tracking-tight text-left transition-all duration-500 ease-out group ${isOpenClass} ${
-                                            location.pathname === navLink.path 
-                                            ? 'text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-300' 
-                                            : 'text-white/60 hover:text-white'
-                                        }`}
-                                        style={transitionStyle}
-                                    >
-                                        {navLink.label}
-                                    </Link>
-                                );
-                            })}
-                        </nav>
-                    </div>
-
-                    {/* Footer Actions - With Active Profile Highlight */}
-                    <div 
-                        className={`mt-6 pt-4 transition-all duration-700 delay-300 ${isMobileMenuOpen ? 'translate-y-0 opacity-100' : 'translate-y-12 opacity-0'}`}
-                    >
-                        <div className="grid grid-cols-2 gap-4 bg-[#0a0f1c]/80 backdrop-blur-md rounded-3xl p-2 border border-white/10 shadow-2xl">
-                            <Link 
-                                to={profilePath} 
-                                onClick={() => setIsMobileMenuOpen(false)}
-                                className={`flex flex-col items-center justify-center py-4 rounded-2xl transition-colors active:scale-95 ${
-                                    isProfileActive 
-                                    ? 'bg-blue-600/20 border border-blue-500/20' 
-                                    : 'hover:bg-white/5'
-                                }`}
-                            >
-                                <div className="w-8 h-8 rounded-full overflow-hidden mb-2 border border-white/20">
-                                     {profileImageUrl && !imgError ? (
-                                        <img src={profileImageUrl} alt="Profile" className="w-full h-full object-cover" onError={() => setImgError(true)} />
-                                    ) : <User className="w-full h-full p-1.5 text-gray-300" />}
-                                </div>
-                                <span className={`text-xs font-bold ${isProfileActive ? "text-blue-400" : "text-gray-300"}`}>{displayName}</span>
-                            </Link>
-                            
+                        {/* Header: Logo & X */}
+                        <div className="flex items-center justify-between mb-8">
+                            <img src={IARELogo} alt="IARE" className="h-10 w-auto opacity-100" />
                             <button
-                                onClick={handleLogout}
-                                className="flex flex-col items-center justify-center py-4 rounded-2xl bg-red-500/10 hover:bg-red-500/20 transition-colors active:scale-95"
+                                type="button"
+                                onClick={() => setIsMobileMenuOpen(false)}
+                                aria-label="Close menu"
+                                className="w-10 h-10 flex items-center justify-center rounded-full bg-white/10 text-white hover:bg-white/20 border border-white/10 transition-transform active:scale-90"
                             >
-                                <LogOut size={20} className="text-red-400 mb-1" />
-                                <span className="text-sm font-bold text-red-400">Log Out</span>
+                                <X size={24} />
                             </button>
                         </div>
-                    </div>
 
-                </div>
-            </div>
+                        {/* Navigation Links */}
+                        <div className="flex-1 overflow-y-auto no-scrollbar">
+                            <nav aria-label="Mobile navigation" className="flex flex-col space-y-6">
+                                {navLinks.map((navLink, idx) => {
+                                    if (navLink.label === 'Leaderboard') return null;
+
+                                    const transitionStyle = { transitionDelay: `${100 + (idx * 50)}ms` };
+                                    const isOpenClass = isMobileMenuOpen ? 'translate-y-0 opacity-100' : 'translate-y-8 opacity-0';
+
+                                    if (navLink.children) {
+                                        return (
+                                            <div
+                                                key={idx}
+                                                className={`flex flex-col items-start w-full gap-3 transition-all duration-500 ease-out ${isOpenClass}`}
+                                                style={transitionStyle}
+                                            >
+                                                <div className="text-xs font-bold text-blue-500 uppercase tracking-[0.2em] opacity-80 pl-1">
+                                                    {navLink.label}
+                                                </div>
+                                                <div className="flex flex-col gap-4 pl-1 border-l-2 border-white/10 ml-1">
+                                                    {navLink.children.map((child, cIdx) => (
+                                                        <Link
+                                                            key={cIdx}
+                                                            to={child.path}
+                                                            onClick={() => setIsMobileMenuOpen(false)}
+                                                            className={`text-2xl font-bold text-left transition-all duration-300 pl-4 ${
+                                                                location.pathname === child.path
+                                                                ? 'text-white'
+                                                                : 'text-gray-500 hover:text-gray-300'
+                                                            }`}
+                                                        >
+                                                            {child.label}
+                                                        </Link>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        );
+                                    }
+
+                                    return (
+                                        <Link
+                                            key={idx}
+                                            to={navLink.path}
+                                            onClick={() => setIsMobileMenuOpen(false)}
+                                            className={`block text-4xl font-black tracking-tight text-left transition-all duration-500 ease-out group ${isOpenClass} ${
+                                                location.pathname === navLink.path
+                                                ? 'text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-indigo-300'
+                                                : 'text-white/60 hover:text-white'
+                                            }`}
+                                            style={transitionStyle}
+                                        >
+                                            {navLink.label}
+                                        </Link>
+                                    );
+                                })}
+                            </nav>
+                        </div>
+
+                        {/* Footer Actions - With Active Profile Highlight */}
+                        <div
+                            className={`mt-6 pt-4 transition-all duration-700 delay-300 ${isMobileMenuOpen ? 'translate-y-0 opacity-100' : 'translate-y-12 opacity-0'}`}
+                        >
+                            <div className="grid grid-cols-2 gap-4 bg-[#0a0f1c]/80 backdrop-blur-md rounded-3xl p-2 border border-white/10 shadow-2xl">
+                                <Link
+                                    to={profilePath}
+                                    onClick={() => setIsMobileMenuOpen(false)}
+                                    className={`flex flex-col items-center justify-center py-4 rounded-2xl transition-colors active:scale-95 ${
+                                        isProfileActive
+                                        ? 'bg-blue-600/20 border border-blue-500/20'
+                                        : 'hover:bg-white/5'
+                                    }`}
+                                >
+                                    <div className="w-8 h-8 rounded-full overflow-hidden mb-2 border border-white/20">
+                                        {profileImageUrl && !imgError ? (
+                                            <img src={profileImageUrl} alt="Profile" className="w-full h-full object-cover" onError={() => setImgError(true)} />
+                                        ) : <User className="w-full h-full p-1.5 text-gray-300" />}
+                                    </div>
+                                    <span className={`text-xs font-bold ${isProfileActive ? "text-blue-400" : "text-gray-300"}`}>{displayName}</span>
+                                </Link>
+
+                                <button
+                                    type="button"
+                                    onClick={handleLogout}
+                                    className="flex flex-col items-center justify-center py-4 rounded-2xl bg-red-500/10 hover:bg-red-500/20 transition-colors active:scale-95"
+                                >
+                                    <LogOut size={20} className="text-red-400 mb-1" />
+                                    <span className="text-sm font-bold text-red-400">Log Out</span>
+                                </button>
+                            </div>
+                        </div>
+
+                    </div>
+                </div>,
+                document.body
+            )}
         </header>
     );
 };

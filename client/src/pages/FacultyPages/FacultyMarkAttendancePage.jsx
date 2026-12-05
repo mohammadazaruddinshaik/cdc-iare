@@ -1,16 +1,17 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
     Search, CheckSquare, Loader2, Check, AlertCircle, RefreshCw, 
-    Users, ChevronDown, UserX, ClipboardCheck, Trash2, 
-    BookOpen, Calendar, BarChart3, Filter, QrCode, Edit, GraduationCap,
-    AlertTriangle, XCircle, Lock, ArrowRight, Pencil, ChevronUp
+    Users, ChevronDown, UserX, ClipboardCheck, 
+    BookOpen, Calendar, Filter, GraduationCap,
+    AlertTriangle, ArrowRight, Pencil, ChevronUp, Layers, XCircle
 } from 'lucide-react';
-import Header from '../../components/Header'; // Ensure this path is correct for your project
-import { useAuth } from '../../context/AuthContext'; 
-
-// --- CONFIGURATION ---
-const backendUrl = import.meta.env.VITE_BASE_URL;
+import { useNavigate } from 'react-router-dom';
+import Header from '../../components/Header';
+import { useAuth } from '../../context/AuthContext';
+import { ROLES } from '../../utils/roleDashboard';
+import { sectorAdminApi } from '../../api/sectorAdminApi';
+import { sectorKey, formatSectorLabel } from '../../utils/contextLabel';
+import { useFacultySectors } from '../../hooks/useFacultySectors';
 
 // --- CONSTANTS ---
 const semesters = [
@@ -27,7 +28,6 @@ const formatDate = (dateString) => {
     return new Date(dateString).toLocaleDateString('en-US', options);
 };
 
-// --- UI COMPONENTS ---
 
 const SectionHeader = ({ title, animate, delay }) => (
     <div className={`flex items-center mb-6 transition-all duration-1000 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'}`} style={{ transitionDelay: `${delay}ms` }}>
@@ -36,6 +36,7 @@ const SectionHeader = ({ title, animate, delay }) => (
     </div>
 );
 
+// --- NATIVE SELECT ---
 const NativeSelect = ({ options, value, onChange, placeholder, disabled, icon: Icon }) => {
     return (
         <div className={`relative w-full ${disabled ? 'opacity-50' : ''}`}>
@@ -51,48 +52,41 @@ const NativeSelect = ({ options, value, onChange, placeholder, disabled, icon: I
     );
 };
 
-// --- MODALS ---
 
-const StatusModal = ({ isOpen, onClose, type, title, message }) => {
+// --- CONFIRMATION MODAL ---
+const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, confirmText, isSubmitting, isConfirmDisabled = false, children, confirmButtonColor = "blue", softBackdrop = false }) => {
     if (!isOpen) return null;
-    const isSuccess = type === 'success';
+    
+    const getColors = () => {
+        if(confirmButtonColor === 'red') return "from-red-600 to-red-700 hover:from-red-700 hover:to-red-800 shadow-red-500/30";
+        if(confirmButtonColor === 'green') return "from-emerald-600 to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 shadow-emerald-500/30";
+        return "from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 shadow-blue-500/30";
+    }
 
     return (
-        <div className="fixed inset-0 z-[200] bg-black/80 flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={onClose}>
-            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-sm overflow-hidden animate-in zoom-in-95 border border-gray-100" onClick={e => e.stopPropagation()}>
-                <div className={`${isSuccess ? 'bg-emerald-50 border-emerald-100' : 'bg-red-50 border-red-100'} p-8 text-center border-b`}>
-                    <div className={`mx-auto w-16 h-16 rounded-full flex items-center justify-center mb-4 shadow-sm ${isSuccess ? 'bg-emerald-100 text-emerald-600' : 'bg-red-100 text-red-600'}`}>
-                        {isSuccess ? <Check size={32} strokeWidth={3} /> : <AlertTriangle size={32} strokeWidth={3} />}
-                    </div>
-                    <h3 className={`text-xl font-bold ${isSuccess ? 'text-emerald-800' : 'text-red-800'}`}>{title}</h3>
-                </div>
-                <div className="p-6">
-                    <p className="text-center text-gray-600 text-sm mb-6 font-medium leading-relaxed">{message}</p>
-                    <button onClick={onClose} className={`w-full py-3.5 text-white rounded-xl font-bold shadow-lg transition-all active:scale-95 ${isSuccess ? 'bg-emerald-600 hover:bg-emerald-700 shadow-emerald-200' : 'bg-red-600 hover:bg-red-700 shadow-red-200'}`}>
-                        {isSuccess ? 'Done' : 'Close'}
-                    </button>
-                </div>
-            </div>
-        </div>
-    );
-};
-
-const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, confirmText, isSubmitting, children }) => {
-    if (!isOpen) return null;
-    return (
-        <div className="fixed inset-0 z-[150] bg-black/80 flex items-center justify-center p-4 animate-in fade-in duration-200" onClick={onClose}>
-            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-5xl transform transition-all scale-100 border border-gray-100 flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
-                <div className="p-6 border-b border-gray-100 flex items-center justify-between bg-gray-50 rounded-t-3xl flex-shrink-0">
+        // FIXED: Z-Index 200 to cover header, Solid Dark Background (No Blur)
+        <div className={`fixed inset-0 z-[200] ${softBackdrop ? 'bg-slate-900/55 backdrop-blur-sm' : 'bg-gray-900/80'} flex items-center justify-center p-4 animate-in fade-in duration-200`} onClick={onClose}>
+            {/* Modal Container: Fixed Height with Scroll */}
+            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-5xl flex flex-col max-h-[90vh] overflow-hidden border border-gray-100 animate-in zoom-in-95" onClick={e => e.stopPropagation()}>
+                
+                {/* Header */}
+                <div className="p-6 border-b border-gray-100 flex items-center justify-between bg-gray-50/50 flex-shrink-0">
                     <div className="flex items-center gap-4">
-                        <div className="p-3 rounded-2xl bg-blue-100 text-blue-600"><ClipboardCheck size={24} /></div>
+                        <div className={`p-3 rounded-2xl ${confirmButtonColor === 'red' ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'}`}><ClipboardCheck size={24} /></div>
                         <div><h3 className="text-xl font-bold text-gray-900">{title}</h3><p className="text-xs text-gray-500 font-bold uppercase tracking-wide">Final Verification</p></div>
                     </div>
                     <button onClick={onClose} className="text-gray-400 hover:text-gray-600 p-2 rounded-full hover:bg-gray-200 transition-colors"><XCircle size={24}/></button>
                 </div>
-                <div className="p-8 overflow-y-auto custom-scrollbar flex-grow bg-white flex flex-col">{children}</div>
-                <div className="flex justify-end gap-3 p-6 bg-gray-50 rounded-b-3xl border-t border-gray-100 flex-shrink-0">
+                
+                {/* Scrollable Body */}
+                <div className="p-6 overflow-y-auto custom-scrollbar flex-grow bg-white">
+                     {children}
+                </div>
+                
+                {/* Footer */}
+                <div className="flex justify-end gap-3 p-6 bg-gray-50 border-t border-gray-100 flex-shrink-0">
                     <button onClick={onClose} className="py-3 px-6 bg-white border border-gray-200 text-gray-700 rounded-xl font-bold hover:bg-gray-100 transition-all shadow-sm">Cancel</button>
-                    <button onClick={onConfirm} disabled={isSubmitting} className="py-3 px-10 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white rounded-xl font-bold transition-all shadow-lg flex items-center justify-center gap-2 min-w-[180px] disabled:opacity-50 disabled:cursor-not-allowed transform active:scale-95">
+                    <button onClick={onConfirm} disabled={isSubmitting || isConfirmDisabled} className={`py-3 px-10 bg-gradient-to-r ${getColors()} text-white rounded-xl font-bold transition-all shadow-lg flex items-center justify-center gap-2 min-w-[180px] disabled:opacity-50 disabled:cursor-not-allowed transform active:scale-95`}>
                         {isSubmitting ? <Loader2 className="animate-spin" size={20} /> : confirmText}
                     </button>
                 </div>
@@ -101,170 +95,281 @@ const ConfirmationModal = ({ isOpen, onClose, onConfirm, title, confirmText, isS
     );
 };
 
-const StudentListColumn = ({ title, count, list, color, icon: Icon }) => (
-    <div className={`border border-${color}-200 bg-${color}-50/30 rounded-3xl flex flex-col overflow-hidden h-full`}>
-        <div className={`p-4 bg-${color}-100/50 border-b border-${color}-200 flex justify-between items-center`}>
-            <div className={`flex items-center gap-2 text-${color}-800 font-bold`}><Icon size={18} strokeWidth={2.5}/> {title}</div>
-            <span className={`bg-white text-${color}-700 px-3 py-1 rounded-lg text-xs font-extrabold shadow-sm border border-${color}-100`}>{count}</span>
-        </div>
-        <div className="p-4 overflow-y-auto flex-grow custom-scrollbar">
-            <div className="flex flex-wrap gap-2">
-                {list.length > 0 ? list.map(roll => (
-                    <span key={roll} className={`px-3 py-1.5 bg-white border border-${color}-200 text-${color}-800 text-xs font-mono font-bold rounded-lg shadow-sm`}>{roll}</span>
-                )) : (
-                    <div className="w-full text-center text-gray-400 text-sm py-16 italic flex flex-col items-center gap-2 opacity-50"><Icon size={24} />No students here</div>
-                )}
-            </div>
-        </div>
-    </div>
-);
 
-// --- MAIN PAGE LOGIC ---
-
-const FacultyMarkAttendancePage = () => {
-    const { user, logout } = useAuth();
-    const navigate = useNavigate();
-    const [animate, setAnimate] = useState(false);
+// --- STAT CARD COMPONENT FOR CONFIRMATION (REFINED) ---
+const StatCard = ({ title, count, color, list }) => {
+    const [isExpanded, setIsExpanded] = useState(false);
     
-    // --- STATE ---
-    const [formData, setFormData] = useState({ semester: '', batch: '', course: '', date: new Date().toISOString().substring(0, 10) });
+    return (
+        <div className={`rounded-2xl border ${color === 'emerald' ? 'border-emerald-100 bg-emerald-50/50' : 'border-red-100 bg-red-50/50'} overflow-hidden transition-all duration-300 shadow-sm hover:shadow-md`}>
+            {/* Header: Always visible */}
+            <div className="p-6 flex items-center justify-between cursor-pointer" onClick={() => setIsExpanded(!isExpanded)}>
+                <div>
+                    <p className={`text-xs font-bold uppercase tracking-widest mb-1 ${color === 'emerald' ? 'text-emerald-600' : 'text-red-600'}`}>{title}</p>
+                    <div className="flex items-baseline gap-2">
+                        <h3 className={`text-4xl font-extrabold ${color === 'emerald' ? 'text-emerald-900' : 'text-red-900'}`}>{count}</h3>
+                        <span className={`text-sm font-bold ${color === 'emerald' ? 'text-emerald-700' : 'text-red-700'}`}>Students</span>
+                    </div>
+                </div>
+                <div className={`p-3 rounded-xl transition-all ${color === 'emerald' ? 'bg-emerald-100 text-emerald-600 group-hover:bg-emerald-200' : 'bg-red-100 text-red-600 group-hover:bg-red-200'}`}>
+                    {color === 'emerald' ? <Check size={28} strokeWidth={2.5} /> : <UserX size={28} strokeWidth={2.5} />}
+                </div>
+            </div>
+            
+            {/* Toggle Button */}
+            <button 
+                onClick={(e) => { e.stopPropagation(); setIsExpanded(!isExpanded); }}
+                className={`w-full py-2.5 px-6 flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-wider border-t transition-colors ${color === 'emerald' ? 'border-emerald-100 text-emerald-700 hover:bg-emerald-100' : 'border-red-100 text-red-700 hover:bg-red-100'}`}
+            >
+                {isExpanded ? 'Collapse List' : 'View Roll Numbers'}
+                {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+            </button>
+            
+            {/* Collapsible Content */}
+            {isExpanded && (
+                <div className="p-6 bg-white border-t border-gray-100 max-h-60 overflow-y-auto custom-scrollbar animate-in slide-in-from-top-1">
+                    <div className="flex flex-wrap gap-2">
+                        {list.length > 0 ? list.map(roll => (
+                            <span key={roll} className={`px-3 py-1.5 border ${color === 'emerald' ? 'border-emerald-100 bg-emerald-50 text-emerald-800' : 'border-red-100 bg-red-50 text-red-800'} text-xs font-mono font-bold rounded-lg`}>
+                                {roll}
+                            </span>
+                        )) : (
+                            <span className="text-gray-400 text-xs italic w-full text-center py-2">No students in this category</span>
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+
+// --- LOGIC HOOK ---
+// Same flow as the Sector Admin "Mark Attendance" (ManageAttendancePage), plus the Faculty sector step:
+// Semester -> Sector (GET /api/accessible-sectors) -> Batch -> Course -> Date -> Student list -> Submit.
+// Sector Admin (also routed here) never sends a sector; the backend resolves it.
+const NO_ASSIGNMENTS = [];
+const todayString = () => new Date().toISOString().substring(0, 10);
+
+const useFacultyMarkForm = () => {
+    const { user, logout } = useAuth();
+    const isSectorAdmin = user?.role === ROLES.SECTOR_ADMIN;
+    // The Faculty sector bar's selection (if any) is only used to pre-select a sector
+    const { activeKey: navSectorKey } = useFacultySectors(NO_ASSIGNMENTS, { showNav: false });
+
+    const [formData, setFormData] = useState({ semester: '', sector: '', batch: '', course: '', date: todayString() });
+    const [accessible, setAccessible] = useState({ data: {}, loading: !isSectorAdmin, error: '' });
     const [fetchedData, setFetchedData] = useState({ batches: [], courses: [] });
     const [semesterConfig, setSemesterConfig] = useState([]);
-    
+
     const [students, setStudents] = useState([]);
     const [selection, setSelection] = useState([]);
     const [loading, setLoading] = useState(false);
     const [fetchingInfo, setFetchingInfo] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [message, setMessage] = useState({ type: '', text: '' });
-    
-    // UI State
+
     const [isConfigOpen, setIsConfigOpen] = useState(true);
-    const [mode, setMode] = useState('present'); // 'present' (default) or 'absent'
     const [isPreviewOpen, setIsPreviewOpen] = useState(false);
     const [searchTerm, setSearchTerm] = useState('');
     const [isPosted, setIsPosted] = useState(false);
+    const [markResult, setMarkResult] = useState(null);
 
-    // Scroll Ref
-    const resultsRef = useRef(null);
+    const submitInFlight = useRef(false);   // blocks double submission
+    const configRequest = useRef(0);        // ignores a stale semester/sector response
+    const rosterRequest = useRef(0);        // ignores a stale student-list response
+    const logoutRef = useRef(logout);
+    useEffect(() => { logoutRef.current = logout; });
 
+    // Faculty: the sectors they may use, per semester. Sector Admin never calls this.
     useEffect(() => {
-        if (!user) navigate('/');
-        setTimeout(() => setAnimate(true), 100);
-    }, [user, navigate]);
+        if (!user || isSectorAdmin) return undefined;
+        let cancelled = false;
+        sectorAdminApi.getAccessibleSectors()
+            .then((response) => { if (!cancelled) setAccessible({ data: response.data && typeof response.data === 'object' ? response.data : {}, loading: false, error: '' }); })
+            .catch((err) => {
+                if (cancelled) return;
+                if (err.status === 401 || err.status === 403) { logoutRef.current(); return; }
+                setAccessible({ data: {}, loading: false, error: err.message });
+            });
+        return () => { cancelled = true; };
+    }, [user, isSectorAdmin]);
 
-    // Auto-Scroll to results
-    useEffect(() => {
-        if (students.length > 0 && resultsRef.current) {
-            setTimeout(() => {
-                resultsRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            }, 300);
-        }
-    }, [students.length]);
+    const sectorsFor = (sem) => (Array.isArray(accessible.data[sem]) ? accessible.data[sem].filter((s) => typeof s === 'string' && s) : []);
+    const sectorOptions = useMemo(
+        () => sectorsFor(formData.semester).map((s) => ({ value: s, label: formatSectorLabel(s) })),
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [accessible.data, formData.semester]
+    );
+    const sectorReady = isSectorAdmin || sectorOptions.some((o) => o.value === formData.sector);
 
-    // --- HANDLERS ---
-
-    const resetForm = () => {
-        setFormData({ semester: '', batch: '', course: '', date: new Date().toISOString().substring(0, 10) });
-        setFetchedData({ batches: [], courses: [] });
-        setSemesterConfig([]);
-        setStudents([]); setSelection([]); setSearchTerm(''); setMessage({ type: '', text: '' });
-        setIsPosted(false);
-        setIsConfigOpen(true);
-        setMode('present');
+    // A single accessible sector is selected automatically; otherwise the Faculty sector bar's choice, when valid for this semester.
+    const pickDefaultSector = (sectors) => {
+        if (sectors.length === 1) return sectors[0];
+        return sectors.find((s) => sectorKey(s) === navSectorKey) || '';
     };
 
-    const handleSemesterChange = async (semValue) => {
-        setFormData(prev => ({ ...prev, semester: semValue || '', batch: '', course: '' }));
+    const clearRoster = () => { setStudents([]); setSelection([]); setMessage({ type: '', text: '' }); setIsPosted(false); setMarkResult(null); };
+
+    // Batches and courses for the semester (+ sector for Faculty). Never runs for Faculty without a valid sector.
+    const loadConfig = async (semester, sector) => {
+        const id = ++configRequest.current;
         setFetchedData({ batches: [], courses: [] });
         setSemesterConfig([]);
-        setStudents([]); setSelection([]); setMessage({ type: '', text: '' }); setIsPosted(false);
-
-        if (!semValue) return;
-
-        setFetchingInfo(true); 
+        if (!semester || (!isSectorAdmin && !sector)) { setFetchingInfo(false); return; }
+        setFetchingInfo(true);
         try {
-            const res = await fetch(`${backendUrl}/api/get-sem-config/${semValue}`, { method: "GET", credentials: "include" });
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-            const data = await res.json();
-            if (data.success && data.data && data.data.config) {
-                const config = data.data.config;
-                setSemesterConfig(config);
-                setFetchedData({
-                    batches: config.map(item => ({ value: item.name, label: item.name })),
-                    courses: []
-                });
-            }
-        } catch (err) { setMessage({ type: 'error', text: "Unable to load details." }); } finally { setFetchingInfo(false); }
+            // Sector Admin: GET /api/get-sem-info?semname=   Faculty: GET /api/get-sem-info?semname=&sector=
+            const info = isSectorAdmin
+                ? await sectorAdminApi.getSemesterInfo(semester)
+                : await sectorAdminApi.getFacultySemesterInfo({ semname: semester, sector });
+            if (id !== configRequest.current) return;
+            const batches = Array.isArray(info.data?.batches) ? info.data.batches : [];
+            const courses = Array.isArray(info.data?.courses) ? info.data.courses : [];
+            setSemesterConfig(batches.map((name) => ({ name, availableCourses: courses })));
+            setFetchedData({ batches: batches.map((b) => ({ value: b, label: b })), courses: [] });
+        } catch (err) {
+            if (id !== configRequest.current) return;
+            if (err.status === 401 || err.status === 403) { logoutRef.current(); return; }
+            setMessage({ type: 'error', text: err.message || 'Unable to load details.' });
+        } finally { if (id === configRequest.current) setFetchingInfo(false); }
+    };
+
+    const resetForm = () => {
+        setFormData({ semester: '', sector: '', batch: '', course: '', date: todayString() });
+        configRequest.current += 1; rosterRequest.current += 1;
+        setFetchedData({ batches: [], courses: [] });
+        setSemesterConfig([]);
+        setSearchTerm('');
+        clearRoster();
+        setFetchingInfo(false); setLoading(false);
+        setIsConfigOpen(true);
+    };
+
+    const handleSemesterChange = (semValue) => {
+        const semester = semValue || '';
+        setFormData((prev) => ({ ...prev, semester, sector: '', batch: '', course: '' }));
+        clearRoster();
+        if (!semester || isSectorAdmin) { loadConfig(semester, ''); return; }
+        const sector = pickDefaultSector(sectorsFor(semester));
+        if (sector) setFormData((prev) => ({ ...prev, sector }));
+        loadConfig(semester, sector);
+    };
+
+    // Accessible sectors can arrive after a semester was already chosen
+    useEffect(() => {
+        if (isSectorAdmin || accessible.loading || !formData.semester || formData.sector) return;
+        const sector = pickDefaultSector(sectorsFor(formData.semester));
+        if (!sector) return;
+        setFormData((prev) => ({ ...prev, sector }));
+        loadConfig(formData.semester, sector);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [accessible.loading, accessible.data]);
+
+    const handleSectorChange = (sector) => {
+        if (!sectorsFor(formData.semester).includes(sector)) return;
+        setFormData((prev) => ({ ...prev, sector, batch: '', course: '' }));
+        clearRoster();
+        loadConfig(formData.semester, sector);
     };
 
     useEffect(() => {
         if (formData.batch && semesterConfig.length > 0) {
-            const batchItem = semesterConfig.find(item => item.name === formData.batch);
+            const batchItem = semesterConfig.find((item) => item.name === formData.batch);
             const courses = batchItem ? batchItem.availableCourses : [];
-            setFetchedData(prev => ({ ...prev, courses: courses.map(c => ({ value: c, label: c })) }));
-            if (formData.course && !courses.includes(formData.course)) { setFormData(prev => ({ ...prev, course: '' })); }
-        } else { setFetchedData(prev => ({ ...prev, courses: [] })); }
+            setFetchedData((prev) => ({ ...prev, courses: courses.map((c) => ({ value: c, label: c })) }));
+            if (formData.course && !courses.includes(formData.course)) { setFormData((prev) => ({ ...prev, course: '' })); }
+        } else { setFetchedData((prev) => ({ ...prev, courses: [] })); }
     }, [formData.batch, semesterConfig]);
+
+    // A roster belongs to one semester/sector/batch/course/date; drop it (and any in-flight fetch) when that changes.
+    useEffect(() => {
+        rosterRequest.current += 1;
+        setLoading(false);
+        setStudents([]); setSelection([]); setMarkResult(null);
+    }, [formData.semester, formData.sector, formData.batch, formData.course, formData.date]);
 
     const handleFetchStudents = async (e) => {
         e.preventDefault();
+        if (!sectorReady) { setMessage({ type: 'error', text: 'Select a sector first.' }); return; }
+        const id = ++rosterRequest.current;
         setLoading(true); setMessage({ type: '', text: '' }); setStudents([]); setSelection([]); setIsPosted(false);
         try {
-            const url = `${backendUrl}/api/students-by-batch?semname=${formData.semester}&batch=${formData.batch}`;
-            const res = await fetch(url, { method: "GET", credentials: "include" });
-            if (res.status === 401 || res.status === 403) { logout(); return; }
+            let data;
+            try {
+                // Sector Admin: GET /api/students-by-batch?semname&batch   Faculty: ...&sector
+                data = isSectorAdmin
+                    ? await sectorAdminApi.getStudentsByBatch({ semname: formData.semester, batch: formData.batch })
+                    : await sectorAdminApi.getFacultyStudentsByBatch({ semname: formData.semester, batch: formData.batch, sector: formData.sector });
+            } catch (err) {
+                if (id !== rosterRequest.current) return;
+                if (err.status === 401 || err.status === 403) { logoutRef.current(); return; }
+                setMessage({ type: 'error', text: err.message }); return;
+            }
+            if (id !== rosterRequest.current) return;
 
-            const data = await res.json();
-            
             if (data.message && data.message.toLowerCase().includes("already posted")) {
                 setIsPosted(true); setMessage({ type: 'warning', text: data.message }); return;
             }
 
-            const sorted = (data.students || []).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+            const sorted = [...(Array.isArray(data.students) ? data.students : [])].filter((r) => typeof r === 'string').sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
             setStudents(sorted);
-            if(sorted.length > 0) {
-                setIsConfigOpen(false); // Auto Collapse
+            if (sorted.length > 0) {
+                setIsConfigOpen(false);
             } else {
-                setMessage({type:'info', text: "No students registered in this batch."});
+                setMessage({ type: 'info', text: 'No students registered in this batch.' });
             }
-            
-        } catch (err) { setMessage({ type: 'error', text: "Failed to fetch student list." }); } finally { setLoading(false); }
+        } catch { if (id === rosterRequest.current) setMessage({ type: 'error', text: 'Failed to fetch student list.' }); }
+        finally { if (id === rosterRequest.current) setLoading(false); }
     };
 
     const handleSubmit = async () => {
+        if (submitInFlight.current) return;
+        if (!sectorReady) { setIsPreviewOpen(false); setMessage({ type: 'error', text: 'Select a sector first.' }); return; }
+        submitInFlight.current = true;
         setSubmitting(true);
-        const payload = { semname: formData.semester, course: formData.course, batch: formData.batch, date: formData.date, status: mode, students: selection };
+        const report = { semname: formData.semester, course: formData.course, students: selection, batch: formData.batch, date: formData.date };
         try {
-            const res = await fetch(`${backendUrl}/api/attendance-session-post`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), credentials: "include"
-            });
-            if (res.status === 401 || res.status === 403) { logout(); return; }
-
-            const data = await res.json();
-            if (data.message && data.message.toLowerCase().includes("attendance already posted")) {
-                setIsPosted(true);
-                setMessage({ type: 'warning', text: data.message });
-                setIsPreviewOpen(false);
-                setSubmitting(false);
-                return; 
-            }
-
-            if (res.ok) {
-                setMessage({ type: 'success', text: data.message });
-                setStudents([]); setSelection([]); setIsPreviewOpen(false); setTimeout(resetForm, 3000);
-            } else { setMessage({ type: 'error', text: data.message || "Operation failed." }); }
-        } catch (err) { setMessage({ type: 'error', text: "Server error." }); } finally { setSubmitting(false); }
+            // POST /api/attendance-session-post { semname, course, students, batch, date, status: "present" } (+ sector for Faculty)
+            const data = isSectorAdmin
+                ? await sectorAdminApi.postAttendanceSession(report)
+                : await sectorAdminApi.postFacultyAttendanceSession({ ...report, sector: formData.sector });
+            setMarkResult({ message: data.message, presentCount: data.presentCount, absentCount: data.absentCount, updatedCount: data.updatedCount, sector: formData.sector, course: data.course ?? formData.course, batch: data.batch ?? formData.batch, date: data.date ?? formData.date });
+            setMessage({ type: '', text: '' });
+            setStudents([]); setSelection([]); setIsPreviewOpen(false);
+        } catch (err) {
+            if (err.status === 401 || err.status === 403) { logoutRef.current(); return; }
+            // A business failure (e.g. "Attendance already posted ...") keeps the roster and selection so nothing is lost.
+            setIsPreviewOpen(false);
+            setMessage({ type: err.data?.success === false && /already posted/i.test(err.message) ? 'warning' : 'error', text: err.message });
+        } finally { submitInFlight.current = false; setSubmitting(false); }
     };
 
-    // Filter Logic
-    const filteredStudents = students.filter(r => r.toLowerCase().includes(searchTerm.toLowerCase()));
-    const isAllSelected = filteredStudents.length > 0 && filteredStudents.every(s => selection.includes(s));
-    const toggleSelectAll = () => setSelection(prev => isAllSelected ? prev.filter(s => !filteredStudents.includes(s)) : [...new Set([...prev, ...filteredStudents])]);
+    return {
+        formData, setFormData, fetchedData, students, selection, setSelection,
+        loading, fetchingInfo, submitting, message, setMessage, mode: 'present',
+        isPreviewOpen, setIsPreviewOpen, searchTerm, setSearchTerm,
+        handleSemesterChange, handleSectorChange, handleFetchStudents, handleSubmit, resetForm,
+        isPosted, isConfigOpen, setIsConfigOpen, markResult,
+        showSector: !isSectorAdmin, sectorOptions, sectorReady, accessible
+    };
+};
 
-    // Derived Lists for Modal
-    const presentList = mode === 'present' ? selection : students.filter(s => !selection.includes(s));
-    const absentList = mode === 'present' ? students.filter(s => !selection.includes(s)) : selection;
+
+// --- REUSABLE UI WRAPPER ---
+const AttendanceUIWrapper = ({ animate, title, logic, filteredStudents, isAllSelected, toggleSelectAll, children, confirmTitle, confirmButtonText, confirmButtonColor }) => {
+    
+    // SCROLL REFERENCE
+    const resultsRef = useRef(null);
+
+    // AUTO SCROLL EFFECT
+    useEffect(() => {
+        if (logic.students.length > 0 && resultsRef.current) {
+            setTimeout(() => {
+                resultsRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 300);
+        }
+    }, [logic.students.length]);
 
     const getMessageStyle = (type) => {
         if(type === 'success') return 'bg-emerald-50 text-emerald-700 border-emerald-100';
@@ -272,6 +377,271 @@ const FacultyMarkAttendancePage = () => {
         if(type === 'warning') return 'bg-amber-50 text-amber-800 border-amber-100';
         return 'bg-blue-50 text-blue-700 border-blue-100';
     };
+    
+    // IF POSTED, SHOW SUMMARY SCREEN
+    if (logic.isPosted) {
+        return (
+            <div className={`bg-white rounded-3xl p-5 sm:p-8 lg:p-12 shadow-xl border border-gray-100 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
+                <div className="flex justify-between items-center mb-6">
+                    <h3 className="text-2xl font-bold text-gray-800">{title}</h3>
+                    <button onClick={logic.resetForm} className="group flex items-center gap-2 px-5 py-2.5 bg-gray-50 hover:bg-blue-50 text-gray-600 hover:text-blue-600 rounded-xl transition-all border border-gray-200 hover:border-blue-200 text-sm font-bold"><RefreshCw size={16} className="group-hover:rotate-180 transition-transform duration-500" /> Start Over</button>
+                </div>
+                
+                <div className="flex flex-col items-center justify-center py-20 px-4 bg-amber-50/50 rounded-3xl border border-amber-100 text-center">
+                    <div className="w-24 h-24 bg-white text-amber-500 rounded-full flex items-center justify-center mb-6 shadow-md border border-amber-100"><AlertTriangle size={48}/></div>
+                    <h4 className="text-2xl font-bold text-gray-900 mb-3">Attendance Recorded</h4>
+                    <p className="text-gray-600 max-w-lg mx-auto mb-8 font-medium leading-relaxed">{logic.message.text}</p>
+                    <div className="flex flex-wrap justify-center gap-4 text-sm text-gray-600 font-bold bg-white px-8 py-4 rounded-2xl border border-gray-200 shadow-sm">
+                        <span className="flex items-center gap-2"><BookOpen size={16} className="text-blue-500"/> {logic.formData.course}</span>
+                        <span className="w-px h-5 bg-gray-300 hidden sm:block"></span>
+                        <span className="flex items-center gap-2"><Users size={16} className="text-purple-500"/> {logic.formData.batch}</span>
+                        <span className="w-px h-5 bg-gray-300 hidden sm:block"></span>
+                        <span className="flex items-center gap-2"><Calendar size={16} className="text-emerald-500"/> {formatDate(logic.formData.date)}</span>
+                    </div>
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div className={`bg-white rounded-3xl p-5 sm:p-8 lg:p-12 shadow-xl border border-gray-100 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
+            {/* Header Area */}
+            <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4 mb-8 border-b border-gray-100 pb-6">
+                <div><h3 className="text-3xl font-bold text-gray-800 tracking-tight">{title}</h3></div>
+                <button onClick={logic.resetForm} className="group flex items-center gap-2 px-5 py-2.5 bg-gray-50 hover:bg-blue-50 text-gray-600 hover:text-blue-600 rounded-xl transition-all border border-gray-200 hover:border-blue-200 text-sm font-bold"><RefreshCw size={16} className="group-hover:rotate-180 transition-transform duration-500" /> Reset</button>
+            </div>
+
+            {/* STEP 1: CONFIGURATION (Collapsible) */}
+            <div className={`transition-all duration-500 ease-in-out`}>
+                {logic.isConfigOpen ? (
+                    <div className="mb-8 bg-gray-50 rounded-3xl border border-gray-200 p-6 md:p-8 relative overflow-visible animate-in fade-in slide-in-from-top-4">
+                        <div className="flex justify-between items-center mb-6">
+                            <div className="flex items-center gap-2 text-xs font-extrabold text-gray-400 uppercase tracking-widest"><Filter size={14}/> Step 1: Configuration</div>
+                            {logic.students.length > 0 && <button onClick={() => logic.setIsConfigOpen(false)} className="text-blue-600 hover:text-blue-800 text-sm font-bold flex items-center gap-1"><ChevronUp size={16}/> Hide</button>}
+                        </div>
+                        
+                        <div className="mb-6">
+                            <div className="flex items-center gap-2 mb-3 text-xs font-extrabold text-gray-400 uppercase tracking-widest"><GraduationCap size={14}/> Select Semester</div>
+                            <div className="flex gap-3 overflow-x-auto pb-4 custom-scrollbar snap-x">
+                                {semesters.map((sem) => (
+                                    <button key={sem.value} onClick={() => logic.handleSemesterChange(logic.formData.semester === sem.value ? null : sem.value)} className={`snap-start flex-shrink-0 min-w-[120px] py-3.5 px-6 rounded-2xl border-2 transition-all duration-300 font-bold text-sm relative overflow-hidden group ${logic.formData.semester === sem.value ? 'border-blue-600 bg-blue-600 text-white shadow-xl shadow-blue-500/30 scale-105' : 'border-gray-100 bg-gray-50 text-gray-600 hover:border-blue-200 hover:bg-white'}`}>
+                                        {logic.formData.semester === sem.value && <div className="absolute top-0 right-0 w-16 h-16 bg-white opacity-10 rounded-full -mr-8 -mt-8 blur-xl"></div>}{sem.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+
+                        <div className={`transition-all duration-300 ${logic.formData.semester ? 'opacity-100' : 'opacity-50 grayscale pointer-events-none'}`}>
+                            <form onSubmit={logic.handleFetchStudents} className={`grid grid-cols-1 ${logic.showSector ? 'md:grid-cols-4' : 'md:grid-cols-3'} gap-6`}>
+                                {logic.showSector && (
+                                    <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Sector</label><NativeSelect options={logic.sectorOptions} value={logic.formData.sector} onChange={logic.handleSectorChange} placeholder={logic.accessible.loading ? "Loading..." : !logic.formData.semester ? "Select Semester First" : logic.sectorOptions.length === 0 ? "No sector available" : "Select Sector"} icon={Layers} disabled={!logic.formData.semester || logic.accessible.loading || logic.sectorOptions.length === 0} />
+                                        {logic.accessible.error && <p className="text-xs font-semibold text-red-500 ml-1">{logic.accessible.error}</p>}
+                                        {!logic.accessible.error && logic.formData.semester && !logic.accessible.loading && logic.sectorOptions.length === 0 && <p className="text-xs font-semibold text-amber-600 ml-1">No accessible sectors available for this semester.</p>}
+                                    </div>
+                                )}
+                                <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Batch</label><NativeSelect options={logic.fetchedData.batches} value={logic.formData.batch} onChange={(v)=>logic.setFormData(p=>({...p, batch:v}))} placeholder={logic.fetchingInfo ? "Loading..." : "Select Batch"} icon={Users} disabled={!logic.formData.semester || !logic.sectorReady || logic.fetchingInfo} /></div>
+                                <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Course</label><NativeSelect options={logic.fetchedData.courses} value={logic.formData.course} onChange={(v)=>logic.setFormData(p=>({...p, course:v}))} placeholder={logic.fetchingInfo ? "Loading..." : "Select Course"} icon={BookOpen} disabled={!logic.formData.semester || !logic.sectorReady || logic.fetchingInfo || !logic.formData.batch} /></div>
+                                <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Date</label><input type="date" value={logic.formData.date} onChange={(e)=>logic.setFormData(p=>({...p, date:e.target.value}))} className="w-full p-3.5 bg-white border border-gray-200 rounded-xl text-sm font-bold text-gray-700 focus:ring-4 focus:ring-blue-100 focus:border-blue-400 outline-none transition-all shadow-sm" /></div>
+                                
+                                <div className={`${logic.showSector ? 'md:col-span-4' : 'md:col-span-3'} mt-2 flex justify-end`}>
+                                     <button type="submit" disabled={logic.loading || !logic.formData.batch || !logic.formData.course} className="bg-slate-900 hover:bg-black text-white font-bold py-3.5 px-10 rounded-xl text-sm transition-all shadow-lg hover:shadow-xl flex items-center gap-2 disabled:bg-gray-300 disabled:shadow-none transform active:scale-95">
+                                        {logic.loading ? <Loader2 className="animate-spin" size={18} /> : <Search size={18} />} {logic.loading ? 'Fetching Roster...' : 'Get Student List'}
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
+                ) : (
+                    <div className="mb-8 bg-blue-50 border border-blue-100 rounded-2xl p-4 flex flex-col md:flex-row justify-between items-center gap-4 animate-in fade-in slide-in-from-top-2 shadow-sm">
+                        <div className="flex flex-wrap items-center gap-4 text-sm text-gray-700 font-medium">
+                            {logic.showSector && logic.formData.sector && <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-indigo-500 uppercase">Sector</span> <span className="font-bold text-gray-900">{formatSectorLabel(logic.formData.sector)}</span></div>}
+                            <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-blue-500 uppercase">Sem</span> <span className="font-bold text-gray-900">{logic.formData.semester}</span></div>
+                            <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-purple-500 uppercase">Batch</span> <span className="font-bold text-gray-900">{logic.formData.batch}</span></div>
+                            <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-emerald-500 uppercase">Date</span> <span className="font-bold text-gray-900">{formatDate(logic.formData.date)}</span></div>
+                            <div className={`hidden lg:flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm`}><span className="text-xs font-bold text-orange-500 uppercase">Course</span> <span className="font-bold text-gray-900 truncate max-w-[200px]">{logic.formData.course}</span></div>
+                        </div>
+                        <button onClick={() => logic.setIsConfigOpen(true)} className="flex items-center gap-2 px-4 py-2 bg-white text-blue-600 hover:text-blue-800 font-bold text-xs uppercase tracking-wider rounded-xl border border-blue-200 hover:border-blue-300 shadow-sm transition-all">
+                            <Pencil size={14}/> Change
+                        </button>
+                    </div>
+                )}
+            </div>
+
+            {logic.markResult && (
+                <div className="mt-6 rounded-3xl border border-emerald-100 bg-emerald-50/50 p-6 md:p-8 animate-in fade-in slide-in-from-bottom-4">
+                    <div className="flex items-start gap-4">
+                        <div className="p-3 rounded-full bg-emerald-100 text-emerald-600 flex-shrink-0"><Check size={26} strokeWidth={3} /></div>
+                        <div className="min-w-0">
+                            <h4 className="text-xl font-bold text-emerald-900">Attendance Submitted</h4>
+                            <p className="mt-1 text-sm font-medium text-emerald-800 break-words">{logic.markResult.message}</p>
+                            <p className="mt-2 text-xs font-bold text-emerald-700 break-words">{[logic.showSector && logic.markResult.sector ? formatSectorLabel(logic.markResult.sector) : '', `Batch ${logic.markResult.batch}`, logic.markResult.course, formatDate(logic.markResult.date)].filter(Boolean).join(' · ')}</p>
+                        </div>
+                    </div>
+                    <div className="mt-6 grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        {[['Present', logic.markResult.presentCount, 'text-emerald-700'], ['Absent', logic.markResult.absentCount, 'text-red-600'], ['Updated', logic.markResult.updatedCount, 'text-blue-700']].map(([label, value, tone]) => (
+                            <div key={label} className="rounded-2xl border border-white bg-white p-5 shadow-sm">
+                                <p className="text-[10px] font-extrabold uppercase tracking-widest text-gray-400">{label}</p>
+                                <p className={`mt-1 text-3xl font-black ${tone}`}>{value ?? '—'}</p>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="mt-6 flex justify-end">
+                        <button onClick={logic.resetForm} className="px-6 py-3 bg-slate-900 hover:bg-black text-white rounded-xl text-sm font-bold shadow-lg transition-all">Mark Another Batch</button>
+                    </div>
+                </div>
+            )}
+
+            {logic.message.text && !logic.isPreviewOpen && (<div className={`mt-6 p-4 text-sm rounded-xl font-semibold flex items-center gap-3 animate-in fade-in slide-in-from-top-4 shadow-sm border ${getMessageStyle(logic.message.type)}`}><div className={`p-1.5 rounded-full ${logic.message.type==='success'?'bg-emerald-200':logic.message.type==='warning'?'bg-amber-200':logic.message.type==='error'?'bg-red-200':'bg-blue-200'}`}>{logic.message.type==='success'?<Check size={14} className="text-emerald-800"/>:logic.message.type==='warning'?<AlertTriangle size={14} className="text-amber-800"/>:<AlertCircle size={14} className={logic.message.type==='error'?'text-red-800':'text-blue-800'}/>}</div>{logic.message.text}</div>)}
+
+            {/* STEP 2: STUDENT SELECTION GRID (FULL WIDTH) - ATTACH REF HERE */}
+            {logic.students.length > 0 && !logic.loading && (
+                <div ref={resultsRef} className="mt-8 animate-in fade-in slide-in-from-bottom-8 duration-500">
+                    <div className="mb-3 flex items-center gap-2 text-xs font-extrabold text-gray-400 uppercase tracking-widest"><Users size={14}/> Step 2: Student Selection</div>
+                    <div className="bg-white border border-gray-200 rounded-3xl shadow-lg flex flex-col h-[520px] md:h-[600px] lg:h-[700px]">
+                        {(
+                            <div className="px-5 pt-4 flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-sm font-bold text-gray-800">{logic.students.length} {logic.students.length === 1 ? 'student' : 'students'} found{logic.searchTerm && <span className="text-gray-400 font-medium"> · {filteredStudents.length} match your search</span>}</span>
+                                <span className={`text-xs font-bold px-3 py-1 rounded-full border ${logic.selection.length > 0 ? 'bg-blue-50 text-blue-700 border-blue-200' : 'bg-gray-100 text-gray-500 border-gray-200'}`}>{`${logic.selection.length} selected · ${logic.students.length - logic.selection.length} remaining`}</span>
+                            </div>
+                        )}
+                        {/* Toolbar */}
+                        <div className="p-5 border-b border-gray-100 flex flex-col sm:flex-row gap-4 items-center bg-gray-50 rounded-t-3xl">
+                            <div className="relative flex-1 w-full">
+                                <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
+                                <input type="text" placeholder="Search Roll Number..." value={logic.searchTerm} onChange={e=>logic.setSearchTerm(e.target.value)} className="w-full pl-11 pr-4 py-3 bg-white border border-gray-200 rounded-xl text-sm font-medium focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none transition-all shadow-sm" />
+                            </div>
+                            
+                            <button onClick={toggleSelectAll} className={`px-5 py-3 text-xs font-bold rounded-xl border-2 transition-all flex items-center gap-2 ${isAllSelected ? 'bg-blue-50 text-blue-700 border-blue-200 shadow-sm' : 'bg-white text-gray-600 border-gray-100 hover:border-gray-300'}`}>
+                                {isAllSelected ? <CheckSquare size={16}/> : <CheckSquare size={16} className="opacity-40"/>}
+                                {isAllSelected ? 'Deselect All' : 'Select All'}
+                            </button>
+                        </div>
+                        
+                        <p className="px-6 pt-3 text-xs text-gray-400 font-medium">Select All applies to the current search results.</p>
+                        {/* Scrollable Grid */}
+                        <div className="flex-1 overflow-y-auto p-6 custom-scrollbar bg-white">
+                            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3">
+                                {filteredStudents.map(rollNo => {
+                                    const isSelected = logic.selection.includes(rollNo);
+                                    const matchIndex = rollNo.toLowerCase().indexOf(logic.searchTerm.toLowerCase());
+                                    const highlight = logic.searchTerm && matchIndex >= 0 ? (<>{rollNo.substring(0, matchIndex)}<span className="bg-yellow-200 text-gray-900">{rollNo.substring(matchIndex, matchIndex + logic.searchTerm.length)}</span>{rollNo.substring(matchIndex + logic.searchTerm.length)}</>) : rollNo;
+                                    
+                                    // Visual Logic
+                                    let baseClass = "relative p-3 rounded-2xl cursor-pointer border-2 transition-all duration-200 flex flex-col items-center justify-center gap-1.5 group";
+                                    let statusClass = "border-gray-100 bg-gray-50 hover:border-blue-200 hover:bg-white hover:shadow-md";
+                                    let iconClass = "w-6 h-6 rounded-full flex items-center justify-center bg-gray-200 text-gray-400 transition-colors";
+                                    
+                                    if (isSelected) {
+                                        if (logic.mode === 'present') {
+                                            statusClass = "border-emerald-500 bg-emerald-50 shadow-md shadow-emerald-500/20 transform scale-105";
+                                            iconClass = "w-6 h-6 rounded-full flex items-center justify-center bg-emerald-500 text-white";
+                                        } else {
+                                            statusClass = "border-red-500 bg-red-50 shadow-md shadow-red-500/20 transform scale-105";
+                                            iconClass = "w-6 h-6 rounded-full flex items-center justify-center bg-red-500 text-white";
+                                        }
+                                    }
+
+                                    return (
+                                        <div key={rollNo} onClick={() => {
+                                            logic.setSelection(prev => prev.includes(rollNo) ? prev.filter(r => r !== rollNo) : [...prev, rollNo]);
+                                        }} className={`${baseClass} ${statusClass}`}>
+                                            <div className={iconClass}>
+                                                {isSelected ? <Check size={14} strokeWidth={3} /> : <div className="w-1.5 h-1.5 rounded-full bg-gray-300"></div>}
+                                            </div>
+                                            <span className={`font-mono text-xs font-bold ${isSelected ? 'text-gray-900' : 'text-gray-500 group-hover:text-gray-800'}`}>{highlight}</span>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        </div>
+                        
+                        {/* Bottom Bar */}
+                        <div className="p-5 border-t border-gray-100 bg-gray-50 rounded-b-3xl flex justify-between items-center">
+                            <div className="text-sm text-gray-500 font-medium pl-2">
+                                Selected: <span className="text-gray-900 font-bold">{logic.selection.length}</span> of {logic.students.length} students
+                            </div>
+                            <button onClick={(e) => { e.preventDefault(); logic.setIsPreviewOpen(true); }} className="bg-slate-900 hover:bg-black text-white font-bold py-3.5 px-8 rounded-xl text-sm shadow-xl shadow-slate-300 hover:-translate-y-1 transition-all flex items-center gap-2">
+                                Review Attendance <ArrowRight size={16}/>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <ConfirmationModal 
+                isOpen={logic.isPreviewOpen} 
+                onClose={() => logic.setIsPreviewOpen(false)} 
+                onConfirm={logic.handleSubmit} 
+                title={confirmTitle} 
+                confirmText={confirmButtonText} 
+                isSubmitting={logic.submitting}
+                confirmButtonColor={confirmButtonColor}
+            >
+                {children}
+            </ConfirmationModal>
+        </div>
+    );
+};
+
+// --- MARK ATTENDANCE FORM ---
+const MarkAttendanceForm = ({ animate }) => {
+    const logic = useFacultyMarkForm();
+    
+    const presentList = logic.mode === 'present' ? logic.selection : logic.students.filter(s => !logic.selection.includes(s));
+    const absentList = logic.mode === 'present' ? logic.students.filter(s => !logic.selection.includes(s)) : logic.selection;
+
+    const filteredStudents = logic.students.filter(r => r.toLowerCase().includes(logic.searchTerm.toLowerCase()));
+    const isAllSelected = filteredStudents.length > 0 && filteredStudents.every(s => logic.selection.includes(s));
+    const toggleSelectAll = () => logic.setSelection(prev => isAllSelected ? prev.filter(s => !filteredStudents.includes(s)) : [...new Set([...prev, ...filteredStudents])]);
+
+    return (
+        <AttendanceUIWrapper 
+            animate={animate} 
+            title="Session Details" 
+            logic={logic} 
+            filteredStudents={filteredStudents} 
+            isAllSelected={isAllSelected} 
+            toggleSelectAll={toggleSelectAll}
+            confirmTitle="Confirm Attendance Sheet" 
+            confirmButtonText="Submit Attendance"
+            confirmButtonColor={'blue'}
+        >
+             <div className="flex flex-col gap-8">
+                {/* Summary Info */}
+                <div className="flex flex-wrap justify-between items-center p-5 bg-gray-50 rounded-2xl border border-gray-100">
+                    <div className="flex gap-6 text-sm text-gray-600 font-bold">
+                        {logic.showSector && logic.formData.sector && <><span className="flex items-center gap-2"><Layers size={16} className="text-indigo-500"/> {formatSectorLabel(logic.formData.sector)}</span><span className="w-px h-5 bg-gray-300"></span></>}
+                        <span className="flex items-center gap-2"><BookOpen size={16} className="text-blue-500"/> {logic.formData.course}</span>
+                        <span className="w-px h-5 bg-gray-300"></span>
+                        <span className="flex items-center gap-2"><Users size={16} className="text-purple-500"/> {logic.formData.batch}</span>
+                    </div>
+                    <div className="text-xs font-bold text-gray-400 uppercase tracking-widest mt-2 sm:mt-0">
+                        Total Students: <span className="text-gray-900 text-sm">{logic.students.length}</span>
+                    </div>
+                </div>
+
+                {/* Big Stats with Expandable Lists */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    <StatCard title="Present" count={presentList.length} color="emerald" list={presentList} />
+                    <StatCard title="Absent" count={absentList.length} color="red" list={absentList} />
+                </div>
+            </div>
+        </AttendanceUIWrapper>
+    );
+};
+
+
+
+// --- PAGE ---
+const FacultyMarkAttendancePage = () => {
+    const { user } = useAuth();
+    const navigate = useNavigate();
+    const [animate, setAnimate] = useState(false);
+
+    useEffect(() => {
+        if (!user) navigate('/');
+        setTimeout(() => setAnimate(true), 100);
+    }, [user, navigate]);
 
     if (!user) return null;
 
@@ -281,7 +651,7 @@ const FacultyMarkAttendancePage = () => {
             <div className="bg-[#0F172A] pb-32 rounded-b-[3rem] shadow-2xl relative overflow-hidden">
                 <div className="absolute top-0 right-0 w-[600px] h-[600px] bg-blue-600/20 rounded-full blur-3xl -mr-20 -mt-20"></div>
                 <div className="absolute bottom-0 left-0 w-[500px] h-[500px] bg-purple-600/10 rounded-full blur-3xl -ml-20 -mb-20"></div>
-                <div className="px-6 pt-6 relative z-10 max-w-[1400px] mx-auto">
+                <div className="px-4 sm:px-6 pt-6 relative z-10 max-w-[1400px] mx-auto">
                     <div className="flex justify-between items-center">
                         <Header animate={animate} />
                     </div>
@@ -292,164 +662,9 @@ const FacultyMarkAttendancePage = () => {
             </div>
 
             {/* MAIN CONTENT */}
-            <main className="px-6 -mt-24 relative z-20 max-w-[1400px] mx-auto">
-                <div className={`bg-white rounded-3xl p-8 lg:p-12 shadow-xl border border-gray-100 transition-all duration-700 ${animate ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
-                    
-                    {/* Top Bar */}
-                    <div className="flex flex-col md:flex-row md:justify-between md:items-center gap-4 mb-8 border-b border-gray-100 pb-6">
-                        <div><h3 className="text-3xl font-bold text-gray-800 tracking-tight">Session Details</h3></div>
-                        <button onClick={resetForm} className="group flex items-center gap-2 px-5 py-2.5 bg-gray-50 hover:bg-blue-50 text-gray-600 hover:text-blue-600 rounded-xl transition-all border border-gray-200 hover:border-blue-200 text-sm font-bold"><RefreshCw size={16} className="group-hover:rotate-180 transition-transform duration-500" /> Reset</button>
-                    </div>
-
-                    {/* ALREADY POSTED STATE */}
-                    {isPosted ? (
-                        <div className="flex flex-col items-center justify-center py-20 px-4 bg-amber-50/50 rounded-3xl border border-amber-100 text-center">
-                            <div className="w-24 h-24 bg-white text-amber-500 rounded-full flex items-center justify-center mb-6 shadow-md border border-amber-100"><AlertTriangle size={48}/></div>
-                            <h4 className="text-2xl font-bold text-gray-900 mb-3">Attendance Recorded</h4>
-                            <p className="text-gray-600 max-w-lg mx-auto mb-8 font-medium leading-relaxed">{message.text}</p>
-                            <div className="flex flex-wrap justify-center gap-4 text-sm text-gray-600 font-bold bg-white px-8 py-4 rounded-2xl border border-gray-200 shadow-sm">
-                                <span className="flex items-center gap-2"><BookOpen size={16} className="text-blue-500"/> {formData.course}</span>
-                                <span className="w-px h-5 bg-gray-300 hidden sm:block"></span>
-                                <span className="flex items-center gap-2"><Users size={16} className="text-purple-500"/> {formData.batch}</span>
-                                <span className="w-px h-5 bg-gray-300 hidden sm:block"></span>
-                                <span className="flex items-center gap-2"><Calendar size={16} className="text-emerald-500"/> {formatDate(formData.date)}</span>
-                            </div>
-                        </div>
-                    ) : (
-                        <>
-                            {/* CONFIGURATION STEP */}
-                            <div className={`transition-all duration-500 ease-in-out`}>
-                                {isConfigOpen ? (
-                                    <div className="mb-8 bg-gray-50 rounded-3xl border border-gray-200 p-8 relative overflow-visible animate-in fade-in slide-in-from-top-4">
-                                        <div className="flex justify-between items-center mb-6">
-                                            <div className="flex items-center gap-2 text-xs font-extrabold text-gray-400 uppercase tracking-widest"><Filter size={14}/> Step 1: Configuration</div>
-                                            {students.length > 0 && <button onClick={() => setIsConfigOpen(false)} className="text-blue-600 hover:text-blue-800 text-sm font-bold flex items-center gap-1"><ChevronUp size={16}/> Hide</button>}
-                                        </div>
-                                        
-                                        <div className="mb-6">
-                                            <div className="flex items-center gap-2 mb-3 text-xs font-extrabold text-gray-400 uppercase tracking-widest"><GraduationCap size={14}/> Select Semester</div>
-                                            <div className="flex gap-3 overflow-x-auto pb-4 custom-scrollbar snap-x">
-                                                {semesters.map((sem) => (
-                                                    <button key={sem.value} onClick={() => handleSemesterChange(formData.semester === sem.value ? null : sem.value)} className={`snap-start flex-shrink-0 min-w-[120px] py-3.5 px-6 rounded-2xl border-2 transition-all duration-300 font-bold text-sm relative overflow-hidden group ${formData.semester === sem.value ? 'border-blue-600 bg-blue-600 text-white shadow-xl shadow-blue-500/30 scale-105' : 'border-gray-100 bg-gray-50 text-gray-600 hover:border-blue-200 hover:bg-white'}`}>
-                                                        {formData.semester === sem.value && <div className="absolute top-0 right-0 w-16 h-16 bg-white opacity-10 rounded-full -mr-8 -mt-8 blur-xl"></div>}{sem.label}
-                                                    </button>
-                                                ))}
-                                            </div>
-                                        </div>
-
-                                        <div className={`transition-all duration-300 ${formData.semester ? 'opacity-100' : 'opacity-50 grayscale pointer-events-none'}`}>
-                                            <form onSubmit={handleFetchStudents} className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                                                <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Batch</label><NativeSelect options={fetchedData.batches} value={formData.batch} onChange={(v)=>setFormData(p=>({...p, batch:v}))} placeholder={fetchingInfo ? "Loading..." : "Select Batch"} icon={Users} disabled={!formData.semester || fetchingInfo} /></div>
-                                                <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Course</label><NativeSelect options={fetchedData.courses} value={formData.course} onChange={(v)=>setFormData(p=>({...p, course:v}))} placeholder={fetchingInfo ? "Loading..." : "Select Course"} icon={BookOpen} disabled={!formData.semester || fetchingInfo || !formData.batch} /></div>
-                                                <div className="space-y-2"><label className="text-xs font-bold text-gray-500 ml-1 uppercase">Date</label><input type="date" value={formData.date} onChange={(e)=>setFormData(p=>({...p, date:e.target.value}))} className="w-full p-3.5 bg-white border border-gray-200 rounded-xl text-sm font-bold text-gray-700 focus:ring-4 focus:ring-blue-100 focus:border-blue-400 outline-none transition-all shadow-sm" /></div>
-                                                <div className="md:col-span-3 mt-2 flex justify-end">
-                                                     <button type="submit" disabled={loading || !formData.batch || !formData.course} className="bg-slate-900 hover:bg-black text-white font-bold py-3.5 px-10 rounded-xl text-sm transition-all shadow-lg hover:shadow-xl flex items-center gap-2 disabled:bg-gray-300 disabled:shadow-none transform active:scale-95">
-                                                        {loading ? <Loader2 className="animate-spin" size={18} /> : <Search size={18} />} {loading ? 'Fetching Roster...' : 'Get Student List'}
-                                                    </button>
-                                                </div>
-                                            </form>
-                                        </div>
-                                    </div>
-                                ) : (
-                                    <div className="mb-8 bg-blue-50 border border-blue-100 rounded-2xl p-4 flex flex-col md:flex-row justify-between items-center gap-4 animate-in fade-in slide-in-from-top-2 shadow-sm">
-                                        <div className="flex flex-wrap items-center gap-4 text-sm text-gray-700 font-medium">
-                                            <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-blue-500 uppercase">Sem</span> <span className="font-bold text-gray-900">{formData.semester}</span></div>
-                                            <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-purple-500 uppercase">Batch</span> <span className="font-bold text-gray-900">{formData.batch}</span></div>
-                                            <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-emerald-500 uppercase">Date</span> <span className="font-bold text-gray-900">{formatDate(formData.date)}</span></div>
-                                            <div className="hidden lg:flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-blue-100 shadow-sm"><span className="text-xs font-bold text-orange-500 uppercase">Course</span> <span className="font-bold text-gray-900 truncate max-w-[200px]">{formData.course}</span></div>
-                                        </div>
-                                        <button onClick={() => setIsConfigOpen(true)} className="flex items-center gap-2 px-4 py-2 bg-white text-blue-600 hover:text-blue-800 font-bold text-xs uppercase tracking-wider rounded-xl border border-blue-200 hover:border-blue-300 shadow-sm transition-all">
-                                            <Pencil size={14}/> Change
-                                        </button>
-                                    </div>
-                                )}
-                            </div>
-
-                            {message.text && !isPreviewOpen && (<div className={`mt-6 p-4 rounded-xl text-sm font-semibold flex items-center gap-3 animate-in fade-in slide-in-from-top-4 shadow-sm border ${message.type==='success'?'bg-emerald-50 text-emerald-700 border-emerald-100':message.type==='error'?'bg-red-50 text-red-700 border-red-100':'bg-blue-50 text-blue-700 border-blue-100'}`}>{message.text}</div>)}
-
-                            {/* SELECTION GRID */}
-                            {students.length > 0 && !loading && (
-                                <div ref={resultsRef} className="mt-8 animate-in fade-in slide-in-from-bottom-8 duration-500">
-                                    <div className="bg-white border border-gray-200 rounded-3xl shadow-lg flex flex-col h-[700px]">
-                                        {/* Toolbar */}
-                                        <div className="p-5 border-b border-gray-100 flex flex-col sm:flex-row gap-4 items-center bg-gray-50 rounded-t-3xl">
-                                            <div className="relative flex-1 w-full">
-                                                <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400" />
-                                                <input type="text" placeholder="Search Roll Number..." value={searchTerm} onChange={e=>setSearchTerm(e.target.value)} className="w-full pl-11 pr-4 py-3 bg-white border border-gray-200 rounded-xl text-sm font-medium focus:ring-4 focus:ring-blue-50 focus:border-blue-300 outline-none transition-all shadow-sm" />
-                                            </div>
-                                            
-                                            <div className="flex bg-white rounded-xl border border-gray-200 p-1 shadow-sm">
-                                                <button onClick={() => setMode('present')} className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${mode === 'present' ? 'bg-emerald-500 text-white shadow-md' : 'text-gray-500 hover:bg-gray-50'}`}><Check size={14}/> Present</button>
-                                                <button onClick={() => setMode('absent')} className={`px-4 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${mode === 'absent' ? 'bg-red-500 text-white shadow-md' : 'text-gray-500 hover:bg-gray-50'}`}><UserX size={14}/> Absent</button>
-                                            </div>
-
-                                            <button onClick={toggleSelectAll} className={`px-5 py-3 text-xs font-bold rounded-xl border-2 transition-all flex items-center gap-2 ${isAllSelected ? 'bg-blue-50 text-blue-700 border-blue-200 shadow-sm' : 'bg-white text-gray-600 border-gray-100 hover:border-gray-300'}`}>
-                                                {isAllSelected ? <CheckSquare size={16}/> : <CheckSquare size={16} className="opacity-40"/>}{isAllSelected ? 'Deselect All' : 'Select All'}
-                                            </button>
-                                        </div>
-                                        
-                                        {/* Grid */}
-                                        <div className="flex-1 overflow-y-auto p-6 custom-scrollbar bg-white">
-                                            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3">
-                                                {filteredStudents.map(rollNo => {
-                                                    const isSelected = selection.includes(rollNo);
-                                                    const matchIndex = rollNo.toLowerCase().indexOf(searchTerm.toLowerCase());
-                                                    const highlight = searchTerm && matchIndex >= 0 ? (<>{rollNo.substring(0, matchIndex)}<span className="bg-yellow-200 text-gray-900">{rollNo.substring(matchIndex, matchIndex + searchTerm.length)}</span>{rollNo.substring(matchIndex + searchTerm.length)}</>) : rollNo;
-                                                    
-                                                    let statusClass = "border-gray-100 bg-gray-50 hover:border-blue-200 hover:bg-white hover:shadow-md";
-                                                    let iconClass = "w-6 h-6 rounded-full flex items-center justify-center bg-gray-200 text-gray-400 transition-colors";
-                                                    
-                                                    if (isSelected) {
-                                                        if (mode === 'present') {
-                                                            statusClass = "border-emerald-500 bg-emerald-50 shadow-md shadow-emerald-500/20 transform scale-105";
-                                                            iconClass = "w-6 h-6 rounded-full flex items-center justify-center bg-emerald-500 text-white";
-                                                        } else {
-                                                            statusClass = "border-red-500 bg-red-50 shadow-md shadow-red-500/20 transform scale-105";
-                                                            iconClass = "w-6 h-6 rounded-full flex items-center justify-center bg-red-500 text-white";
-                                                        }
-                                                    }
-
-                                                    return (
-                                                        <div key={rollNo} onClick={() => setSelection(prev => prev.includes(rollNo) ? prev.filter(r => r !== rollNo) : [...prev, rollNo])} className={`relative p-3 rounded-2xl cursor-pointer border-2 transition-all duration-200 flex flex-col items-center justify-center gap-1.5 group ${statusClass}`}>
-                                                            <div className={iconClass}>{isSelected ? <Check size={14} strokeWidth={3} /> : <div className="w-1.5 h-1.5 rounded-full bg-gray-300"></div>}</div>
-                                                            <span className={`font-mono text-xs font-bold ${isSelected ? 'text-gray-900' : 'text-gray-500 group-hover:text-gray-800'}`}>{highlight}</span>
-                                                        </div>
-                                                    );
-                                                })}
-                                            </div>
-                                        </div>
-                                        
-                                        <div className="p-5 border-t border-gray-100 bg-gray-50 rounded-b-3xl flex justify-between items-center">
-                                            <div className="text-sm text-gray-500 font-medium pl-2">Selected: <span className="text-gray-900 font-bold">{selection.length}</span> students</div>
-                                            <button onClick={() => setIsPreviewOpen(true)} className="bg-slate-900 hover:bg-black text-white font-bold py-3.5 px-8 rounded-xl text-sm shadow-xl shadow-slate-300 hover:-translate-y-1 transition-all flex items-center gap-2">Review & Submit <ArrowRight size={16}/></button>
-                                        </div>
-                                    </div>
-                                </div>
-                            )}
-                        </>
-                    )}
-                </div>
+            <main className="px-4 sm:px-6 -mt-24 relative z-20 max-w-[1400px] mx-auto">
+                <MarkAttendanceForm animate={animate} />
             </main>
-
-            {/* CONFIRMATION MODAL */}
-            <ConfirmationModal isOpen={isPreviewOpen} onClose={() => setIsPreviewOpen(false)} onConfirm={handleSubmit} title="Confirm Attendance Sheet" confirmText="Submit Attendance" isSubmitting={submitting}>
-                <div className="flex flex-col gap-6 h-full">
-                    {/* Summary Header */}
-                    <div className="flex flex-wrap gap-4 p-5 bg-gray-50 rounded-2xl border border-gray-100 flex-shrink-0">
-                        <div className="flex items-center gap-3 pr-6 border-r border-gray-200"><div className="bg-white p-2.5 rounded-xl border border-gray-200 shadow-sm"><BookOpen size={18} className="text-blue-500"/></div><div><p className="text-[10px] uppercase text-gray-400 font-extrabold tracking-widest">Course</p><p className="text-sm font-bold text-gray-800">{formData.course}</p></div></div>
-                        <div className="flex items-center gap-3"><div className="bg-white p-2.5 rounded-xl border border-gray-200 shadow-sm"><Users size={18} className="text-purple-500"/></div><div><p className="text-[10px] uppercase text-gray-400 font-extrabold tracking-widest">Batch</p><p className="text-sm font-bold text-gray-800">{formData.batch}</p></div></div>
-                    </div>
-
-                    {/* 2-Column Lists */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6 flex-grow overflow-hidden">
-                        <StudentListColumn title="Present Students" count={presentList.length} list={presentList} color="emerald" icon={Check} />
-                        <StudentListColumn title="Absent Students" count={absentList.length} list={absentList} color="red" icon={UserX} />
-                    </div>
-                </div>
-            </ConfirmationModal>
-
-            {/* STATUS MODAL (Success/Error) */}
-            <StatusModal isOpen={!!message.text && !isPreviewOpen} onClose={() => setMessage({ type: '', text: '' })} type={message.type} title={message.type === 'success' ? 'Success' : 'Notice'} message={message.text} />
         </div>
     );
 };

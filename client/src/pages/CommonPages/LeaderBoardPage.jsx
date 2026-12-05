@@ -580,7 +580,7 @@ const LeaderBoardPage = () => {
                     </div>
                 </div>
 
-                {user?.role === 'admin' && (
+                {user?.role === 'SECTOR_ADMIN' && (
                     <div className="animate-fade-in-up grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6 mb-8">
                         <div className="bg-[#0F172A]/50 border border-blue-500/20 rounded-2xl p-5 shadow-lg flex flex-col justify-between">
                              <div className="flex gap-2 mb-3">

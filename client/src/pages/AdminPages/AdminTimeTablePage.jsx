@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import Header from '../../components/Header'; 
 import { useAuth } from '../../context/AuthContext'; 
+import { sectorAdminApi } from '../../api/sectorAdminApi';
 import Loader from '../../components/Loader'; 
 
 // --- API CONFIGURATION ---
@@ -132,21 +133,8 @@ const AdminTimetablePage = () => {
 
     const fetchTimetable = async () => {
         try {
-            const response = await fetch(`${API_URL}/api/admin/get-all-timetables`, {
-                method: 'GET',
-                credentials: 'include'
-            });
-            
-            if (response.status === 401 || response.status === 403) {
-                logout();
-                return;
-            }
-
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const result = await response.json();
+            // GET /api/admin/get-all-timetables -> data[] = { semester, batches[] = { sem, batch, weekSchedule } }
+            const result = await sectorAdminApi.getAllTimetables();
             
             // --- DATA PROCESSING LOGIC ---
             const processedData = {};
@@ -190,6 +178,7 @@ const AdminTimetablePage = () => {
             if (firstBatch) setSelectedBatch(firstBatch);
 
         } catch (error) {
+            if (error.status === 401) { logout(); return; }
             console.error("Error fetching timetable:", error);
         } finally {
             setIsLoading(false);

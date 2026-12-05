@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import api from '../api/axiosConfig';
 import CryptoJS from 'crypto-js'; 
+import { normalizeRole } from '../utils/roleDashboard';
 
 const AuthContext = createContext(null);
 
@@ -72,7 +73,7 @@ export const AuthProvider = ({ children }) => {
             // Mapping fields based on your backend payload
             userId: decryptedData.userId,
             username: decryptedData.userId, 
-            role: decryptedData.role,
+            role: normalizeRole(decryptedData.role),
             sem: decryptedData.sem,       
             batch: decryptedData.batch,   
           });
@@ -102,7 +103,8 @@ export const AuthProvider = ({ children }) => {
   const logout = async () => {
     try {
       await api.post('/api/logout');
-    } catch (error) {
+    } catch {
+      // Ignore logout errors; session is cleared client-side regardless.
     }
     setUser(null);
     window.location.href = '/'; 
